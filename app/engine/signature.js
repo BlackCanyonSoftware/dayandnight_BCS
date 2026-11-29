@@ -162,6 +162,16 @@ function motionParts(preset, sun, t, place, span) {
   return parts;
 }
 
+/** @param {string} text */
+function hashImageKey(text) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
 /**
  * The skyline's contribution, or nothing when there is no skyline.
  *
@@ -172,10 +182,12 @@ function motionParts(preset, sun, t, place, span) {
  * @returns {number[]}
  */
 function skylineParts(preset, sunAltitude, t, longitude) {
-  if (!skylineVisible(preset.skyline, preset.skylineHeight)) return [];
+  const style = styleIndex(preset.skyline);
+  const hasCustom = style === 4 ? Boolean(preset.skylineImage) : true;
+  if (!skylineVisible(preset.skyline, preset.skylineHeight, hasCustom)) return [];
 
-  return [
-    styleIndex(preset.skyline),
+  const parts = [
+    style,
     Math.round(preset.skylineHeight * 100),
     preset.skylineSeed,
     // Quantised to a hundred steps across the dusk it fades over, which is
@@ -183,6 +195,8 @@ function skylineParts(preset, sunAltitude, t, longitude) {
     // the sky itself ask for, so it never becomes the thing driving redraws.
     Math.round(lightsOn(sunAltitude) * cityActivity(t, longitude) * preset.skylineLights * 100)
   ];
+  if (style === 4 && preset.skylineImage) parts.push(hashImageKey(preset.skylineImage));
+  return parts;
 }
 
 /**

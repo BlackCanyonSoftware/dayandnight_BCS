@@ -20,6 +20,7 @@ import { DayNightEngine, defaultPreset } from "./engine/index.js";
 import { createContext, resizeToSurface } from "./engine/gl/context.js";
 import { makeWindSeries } from "./engine/sky/wind.js";
 import { makeConditions } from "./engine/sky/conditions.js";
+import { createHorizonSync } from "./ui/horizon-image.js";
 
 /** @typedef {import("./engine/types.js").Place} Place */
 /** @typedef {import("./engine/types.js").Preset} Preset */
@@ -125,11 +126,13 @@ const managed = createContext(canvas, {
   },
   onRestored: () => {
     engine.build();
+    horizonSync.reset();
     shown = null;
   }
 });
 
 const engine = new DayNightEngine(managed.gl);
+const horizonSync = createHorizonSync();
 
 function frame() {
   const resized = resizeToSurface(
@@ -140,6 +143,9 @@ function frame() {
   );
   if (resized) shown = null;
 
+  horizonSync.sync(engine, preset.skylineImage, () => {
+    shown = null;
+  });
   engine.setPreset(preset);
 
   /** @type {import("./engine/types.js").FrameRequest} */

@@ -74,10 +74,11 @@
  *   from north, or null for a simulated weather that wanders from day to day
  * @property {number} cloudScale kilometres, the size of the features
  * @property {number} cloudSoftness how sharply a cloud ends
- * @property {string} skyline none, mountains, city or trees
+ * @property {string} skyline none, mountains, city, trees or custom
  * @property {number} skylineHeight degrees of elevation
  * @property {number} skylineSeed which one; any whole number is a new one
  * @property {number} skylineLights how brightly a city lights up at night how much haze the air holds; 1 is a clear day
+ * @property {string | null} skylineImage validated PNG/WebP data URL for custom silhouettes
  * @property {number} fog mist in the air, 0 clear to 1 thick
  * @property {number} precipitation how hard it falls, 0 dry to 1 heavy
  * @property {string} precipitationKind rain or snow

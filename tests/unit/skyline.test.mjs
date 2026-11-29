@@ -130,3 +130,11 @@ test("the city's hour is local solar time, so it moves with the longitude", () =
   // And it is the same on every day.
   assert.equal(cityActivity(utcOne, 0), cityActivity(utcOne + 86_400_000, 0));
 });
+
+test("custom PNG is style 4 and skips the pass until an image is loaded", () => {
+  assert.equal(isStyle("custom"), true);
+  assert.equal(styleIndex("custom"), 4);
+  assert.equal(skylineVisible("custom", 8, false), false);
+  assert.equal(skylineVisible("custom", 8, true), true);
+  assert.equal(skylineVisible("custom", 0, true), false);
+});

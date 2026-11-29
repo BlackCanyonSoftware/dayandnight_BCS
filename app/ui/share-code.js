@@ -96,6 +96,7 @@ export async function encodeLook(preset) {
   /** @type {Record<string, unknown>} */
   const diff = {};
   for (const key of /** @type {(keyof Preset)[]} */ (Object.keys(defaults))) {
+    if (key === "skylineImage") continue;
     if (preset[key] !== defaults[key]) diff[key] = preset[key];
   }
 

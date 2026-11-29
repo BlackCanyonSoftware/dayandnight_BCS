@@ -95,7 +95,7 @@ let hostReason = null;
  * later - a monitor plugged in at midnight - starts correct immediately.
  *
  * @type {{
- *   preset: { exposure: number },
+ *   preset: import("../app/engine/types.js").Preset | { exposure: number },
  *   place: { lat: number, lon: number },
  *   fps: number,
  *   awaySeconds: number,
@@ -405,6 +405,28 @@ function loadEngineWind() {
 }
 
 /**
+ * Shared engine preset normaliser, loaded once at startup so Electron's
+ * wallpaper windows validate and receive every Preset setting identically to
+ * the editor instead of silently dropping fields after `exposure`.
+ *
+ * @type {Promise<typeof import("../app/engine/defaults.js")> | null}
+ */
+let engineDefaults = null;
+/** @type {typeof import("../app/engine/defaults.js") | null} */
+let loadedDefaults = null;
+
+function loadEngineDefaults() {
+  engineDefaults ??= import(
+    pathToFileURL(path.join(APP_DIR, "engine", "defaults.js")).toString()
+  ).then((mod) => {
+    loadedDefaults = mod;
+    runtime = { ...runtime, preset: mod.defaultPreset() };
+    return mod;
+  });
+  return engineDefaults;
+}
+
+/**
  * Create the feed, with Electron's own network stack so that the user's proxy
  * settings apply. Cheap, and idle until the setting is on.
  */
@@ -459,11 +481,14 @@ function validateConfig(raw) {
   if (typeof raw !== "object" || raw === null) return null;
 
   const record = /** @type {Record<string, unknown>} */ (raw);
-  const preset = asRecord(record["preset"]);
+  const presetRaw = asRecord(record["preset"]);
   const place = asRecord(record["place"]);
+  const preset = loadedDefaults
+    ? loadedDefaults.normalisePreset(presetRaw)
+    : { exposure: finite(presetRaw["exposure"], 0, -8, 8) };
 
   return {
-    preset: { exposure: finite(preset["exposure"], 0, -8, 8) },
+    preset,
     place: {
       lat: finite(place["lat"], 39.7, -89.9, 89.9),
       lon: finite(place["lon"], -105, -180, 180)
@@ -618,7 +643,12 @@ if (!app.requestSingleInstanceLock()) {
     }
   });
 
-  void app.whenReady().then(() => {
+  void app.whenReady().then(async () => {
+    try {
+      await loadEngineDefaults();
+    } catch (error) {
+      console.error("[main] could not load engine defaults; using minimal config", error);
+    }
     serveApp();
     registerIpc();
     void createWindFeed().catch((error) => {

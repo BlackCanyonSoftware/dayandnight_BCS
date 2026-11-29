@@ -430,6 +430,26 @@
                 <select id="skyline"></select>
               </div>
 
+              <div class="row" id="customHorizonRow">
+                <label>
+                  <span class="labelleft"
+                    ><span>Custom image</span
+                    ><span
+                      class="info"
+                      tabindex="0"
+                      data-tip="Upload a transparent-sky PNG or WebP silhouette to use when What is out there is set to Custom PNG. Transparent pixels let the real sky, sun, moon and stars shine through."
+                      >i</span
+                    ></span
+                  >
+                  <span class="val" id="skylineImageVal">None</span>
+                </label>
+                <div class="horizonactions">
+                  <input id="skylineFile" type="file" accept="image/png,image/webp" hidden />
+                  <button id="skylineFileBtn" class="ghost" type="button">Choose PNG…</button>
+                  <button id="skylineClearBtn" class="ghost" type="button" disabled>Clear</button>
+                </div>
+              </div>
+
               <div class="row">
                 <label>
                   <span class="labelleft"

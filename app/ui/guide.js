@@ -60,7 +60,7 @@ export const PANELS = [
   },
   {
     panel: "Horizon",
-    text: "What stands between you and the sky: nothing, mountains, a city or a treeline. They are computed rather than drawn, so every number is a different one; the seed walks through them. A city has lights that come on at dusk and thin out through the night."
+    text: "What stands between you and the horizon: nothing, mountains, a city, a treeline, or your own transparent-sky PNG silhouette. The built-in ones are computed rather than photographed, so every seed is a different place, while a city lights up at dusk and reflects in the river below."
   },
   {
     panel: "Clouds",

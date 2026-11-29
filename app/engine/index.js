@@ -23,7 +23,7 @@ import { moonPosition } from "./astro/lunar.js";
 import { sunPosition, twilightBand } from "./astro/solar.js";
 import { createFullScreenTriangle, createProgram } from "./gl/program.js";
 import { createRenderTarget } from "./gl/target.js";
-import { createSkyTexture } from "./gl/texture.js";
+import { createHorizonTexture, createSkyTexture } from "./gl/texture.js";
 import { localSiderealTime } from "./astro/sidereal.js";
 import { toJulianDay } from "./astro/julian.js";
 import {
@@ -144,6 +144,47 @@ export class DayNightEngine {
      * @type {ReturnType<typeof createRenderTarget> | null}
      */
     this.scene = null;
+
+    /** @type {ReturnType<typeof createHorizonTexture> | null} */
+    this.horizonTexture = null;
+
+    /** @type {ReturnType<typeof createHorizonTexture> | null} */
+    this.emptyHorizonTexture = null;
+
+    /** @type {{ width: number, height: number, data: Uint8Array } | null} */
+    this._horizonPixels = null;
+  }
+
+  /**
+   * Upload or clear decoded RGBA pixels for a custom PNG/WebP horizon
+   * silhouette. Accepts raw pixels so the engine stays free of DOM decoding
+   * (architecture invariant 2).
+   *
+   * @param {number} width
+   * @param {number} height
+   * @param {Uint8Array | Uint8ClampedArray | null} data
+   */
+  setHorizonPixels(width, height, data) {
+    if (
+      !data ||
+      !Number.isInteger(width) ||
+      !Number.isInteger(height) ||
+      width <= 0 ||
+      height <= 0
+    ) {
+      this._horizonPixels = null;
+      this.horizonTexture?.dispose();
+      this.horizonTexture = null;
+      return;
+    }
+    if (data.length !== width * height * 4) return;
+    const copy = new Uint8Array(data.length);
+    copy.set(data);
+    this._horizonPixels = { width, height, data: copy };
+    if (this.skyTexture) {
+      this.horizonTexture?.dispose();
+      this.horizonTexture = createHorizonTexture(this.gl, width, height, copy);
+    }
   }
 
   /**
@@ -193,6 +234,15 @@ export class DayNightEngine {
 
     this.quad = createFullScreenTriangle(gl);
     this.skyTexture = createSkyTexture(gl, skyLut().data, LUT_SUN, LUT_VIEW, LUT_AZIMUTH);
+    this.emptyHorizonTexture = createHorizonTexture(gl, 1, 1, new Uint8Array([0, 0, 0, 0]));
+    if (this._horizonPixels) {
+      this.horizonTexture = createHorizonTexture(
+        gl,
+        this._horizonPixels.width,
+        this._horizonPixels.height,
+        this._horizonPixels.data
+      );
+    }
     this.starBuffer = createStarBuffer(gl, buildStarCatalogue());
     this.planetBuffer = createPlanetBuffer(gl);
 
@@ -213,10 +263,16 @@ export class DayNightEngine {
     this.weather = null;
     this.stars?.dispose();
     this.bodies?.dispose();
+    this.clouds?.dispose();
+    this.clouds = null;
+    this.skyline?.dispose();
+    this.skyline = null;
     this.composite?.dispose();
     if (this.emptyVao) this.gl.deleteVertexArray(this.emptyVao);
     this.quad?.dispose();
     this.skyTexture?.dispose();
+    this.horizonTexture?.dispose();
+    this.emptyHorizonTexture?.dispose();
     this.starBuffer?.dispose();
     this.planetBuffer?.dispose();
     this.planetBuffer = null;
@@ -229,6 +285,8 @@ export class DayNightEngine {
     this.emptyVao = null;
     this.quad = null;
     this.skyTexture = null;
+    this.horizonTexture = null;
+    this.emptyHorizonTexture = null;
     this.starBuffer = null;
     this.scene = null;
   }
@@ -606,7 +664,9 @@ export class DayNightEngine {
     // foreground tone-mapped separately is the one part of a picture that does
     // not respond to the light, which is what makes a pasted-on foreground
     // look pasted on.
-    if (skylineVisible(this.preset.skyline, this.preset.skylineHeight)) {
+    if (
+      skylineVisible(this.preset.skyline, this.preset.skylineHeight, this.horizonTexture !== null)
+    ) {
       skyline.use();
 
       // ONE, SRC_ALPHA again, and alpha is zero wherever the silhouette is -
@@ -617,6 +677,9 @@ export class DayNightEngine {
 
       skyTexture.bind(0);
       gl.uniform1i(skyline.uniform("uSky"), 0);
+      const customTex = this.horizonTexture ?? this.emptyHorizonTexture;
+      customTex?.bind(1);
+      gl.uniform1i(skyline.uniform("uCustomHorizon"), 1);
       gl.uniform1f(skyline.uniform("uTurbidity"), this.preset.turbidity);
 
       gl.uniform2f(skyline.uniform("uResolution"), width, height);

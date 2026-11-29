@@ -3990,6 +3990,178 @@ test("treeline has multi-layer foliage shading, groundscape below, and no north 
   expect(trees.seam, "treeline should wrap seamlessly across north").toBeLessThan(50);
 });
 
+test("custom horizon PNG silhouettes mask the sky by alpha, adapt to day and night light, and upload via editor (US-032)", async ({
+  page
+}) => {
+  const engineCheck = await page.evaluate(async () => {
+    const { DayNightEngine, defaultPreset } = await import("/engine/index.js");
+
+    const W = 480;
+    const H = 270;
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const gl = canvas.getContext("webgl2", { antialias: false, preserveDrawingBuffer: true });
+    const engine = new DayNightEngine(gl);
+    const place = { lat: 39.74, lon: -104.99 };
+    const noon = Date.UTC(2026, 5, 21, 18, 0);
+    const night = Date.UTC(2026, 5, 22, 6, 30);
+
+    // 64x32 custom horizon texture: bottom half (y >= 16) opaque grey mountain ridge,
+    // with one bright warm lamp accent pixel row; top half transparent alpha = 0.
+    const TW = 64;
+    const TH = 32;
+    const rgba = new Uint8Array(TW * TH * 4);
+    for (let y = 0; y < TH; y += 1) {
+      for (let x = 0; x < TW; x += 1) {
+        const i = (y * TW + x) * 4;
+        if (y >= 16) {
+          const isLamp = y === 24 && x % 8 === 0;
+          rgba[i] = isLamp ? 255 : 110;
+          rgba[i + 1] = isLamp ? 220 : 115;
+          rgba[i + 2] = isLamp ? 130 : 120;
+          rgba[i + 3] = 255;
+        }
+      }
+    }
+
+    const draw = (t, overrides = {}) => {
+      engine.setPreset({
+        ...defaultPreset(),
+        horizon: 0.72,
+        skyline: "custom",
+        skylineHeight: 12,
+        skylineLights: 1,
+        ...overrides
+      });
+      engine.render({
+        t,
+        place,
+        crop: { x: 0, y: 0, w: W, h: H },
+        span: { w: W, h: H },
+        pixelRatio: 1
+      });
+      const px = new Uint8Array(W * H * 4);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return px;
+    };
+
+    const open = draw(noon, { skyline: "none" });
+    // Before uploading any pixels, custom horizon cleanly skips the pass.
+    const emptyCustom = draw(noon);
+    let skippedIdentically = true;
+    for (let i = 0; i < open.length; i += 1) {
+      if (open[i] !== emptyCustom[i]) {
+        skippedIdentically = false;
+        break;
+      }
+    }
+
+    engine.setHorizonPixels(TW, TH, rgba);
+    const dayCustom = draw(noon);
+    const nightCustom = draw(night);
+    const nightDark = draw(night, { skylineLights: 0 });
+
+    const meanLuma = (px, fromRow, toRow) => {
+      let sum = 0;
+      let n = 0;
+      for (let row = fromRow; row < toRow; row += 1) {
+        const y = H - 1 - row;
+        for (let x = 0; x < W; x += 2) {
+          const i = (y * W + x) * 4;
+          sum += 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+          n += 1;
+        }
+      }
+      return sum / n;
+    };
+
+    const horizonRow = Math.round(H * 0.72);
+    // Transparent upper sky band (well above horizon): must be identical to open sky.
+    let upperDiff = 0;
+    for (let row = 0; row < Math.floor(H * 0.45); row += 1) {
+      const y = H - 1 - row;
+      for (let x = 0; x < W; x += 2) {
+        const i = (y * W + x) * 4;
+        upperDiff = Math.max(upperDiff, Math.abs(open[i] - dayCustom[i]));
+      }
+    }
+
+    return {
+      skippedIdentically,
+      upperDiff,
+      openHorizon: meanLuma(open, horizonRow - 14, horizonRow - 2),
+      daySilhouette: meanLuma(dayCustom, horizonRow - 14, horizonRow - 2),
+      nightSilhouette: meanLuma(nightCustom, horizonRow - 14, horizonRow - 2),
+      nightNoLights: meanLuma(nightDark, horizonRow - 14, horizonRow - 2)
+    };
+  });
+
+  expect(engineCheck.skippedIdentically, "empty custom horizon must leave sky untouched").toBe(
+    true
+  );
+  expect(
+    engineCheck.upperDiff,
+    "transparent PNG sky pixels must leave open sky intact"
+  ).toBeLessThan(2);
+  expect(
+    engineCheck.daySilhouette,
+    "daytime silhouette should occlude the bright horizon sky"
+  ).toBeLessThan(engineCheck.openHorizon * 0.8);
+  expect(
+    engineCheck.nightNoLights,
+    "custom horizon must darken naturally with the night sky rather than glowing like a sticker"
+  ).toBeLessThan(engineCheck.daySilhouette * 0.45);
+  expect(
+    engineCheck.nightSilhouette,
+    "warm accent lights on custom PNG should respond to skylineLights at night"
+  ).toBeGreaterThan(engineCheck.nightNoLights);
+
+  // Exercise the full editor upload and clear workflow end to end.
+  await openSection(page, "Horizon");
+  await expect(page.locator("#skylineImageVal")).toHaveText("None");
+  await expect(page.locator("#skylineClearBtn")).toBeDisabled();
+
+  const pngBase64 = await page.evaluate(() => {
+    const c = document.createElement("canvas");
+    c.width = 64;
+    c.height = 32;
+    const ctx = c.getContext("2d");
+    ctx.clearRect(0, 0, 64, 32);
+    ctx.fillStyle = "rgba(70, 75, 85, 1)";
+    ctx.fillRect(0, 16, 64, 16);
+    ctx.fillStyle = "rgba(255, 220, 130, 1)";
+    ctx.fillRect(10, 22, 4, 4);
+    return c.toDataURL("image/png").split(",")[1];
+  });
+
+  await page.locator("#skylineFile").setInputFiles({
+    name: "custom-ridge.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(pngBase64, "base64")
+  });
+
+  await expect(page.locator("#skylineImageVal")).toHaveText("Loaded");
+  await expect(page.locator("#skylineClearBtn")).toBeEnabled();
+  await expect(page.locator("#skyline")).toHaveValue("custom");
+
+  const uploaded = await page.evaluate(() => {
+    const doc = window.DayAndNight.document();
+    return {
+      skyline: doc.cfg.preset.skyline,
+      image: doc.cfg.preset.skylineImage
+    };
+  });
+  expect(uploaded.skyline).toBe("custom");
+  expect(uploaded.image).toMatch(/^data:image\/png;base64,/);
+
+  await page.locator("#skylineClearBtn").click();
+  await expect(page.locator("#skylineImageVal")).toHaveText("None");
+  await expect(page.locator("#skylineClearBtn")).toBeDisabled();
+  const cleared = await page.evaluate(() => window.DayAndNight.document().cfg.preset.skylineImage);
+  expect(cleared).toBeNull();
+});
+
 /* ---------------------------------------------------------------- weather */
 
 /**

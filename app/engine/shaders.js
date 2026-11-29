@@ -975,6 +975,8 @@ uniform float uMoonAltitude;
 uniform float uMoonAzimuth;
 uniform vec3 uMoonColour;
 
+uniform sampler2D uCustomHorizon;
+
 out vec4 outColour;
 
 float hash11(float p) {
@@ -1858,6 +1860,51 @@ void main() {
   // every edge a pixel's width of softness.
   float pxAzTurns = fwidth(azimuth) / 360.0;
   float pxElev = max(fwidth(elevation), 1e-5);
+
+  if (uStyle == 4) {
+    if (elevation > uHeight + pxElev) {
+      outColour = vec4(0.0, 0.0, 0.0, 1.0);
+      return;
+    }
+    float v = clamp(1.0 - elevation / max(uHeight, 0.01), 0.0, 1.0);
+    vec4 tex = texture(uCustomHorizon, vec2(az, v));
+    float topFade = clamp((uHeight - elevation) / pxElev + 0.5, 0.0, 1.0);
+    float cov = elevation >= 0.0
+      ? tex.a * topFade
+      : max(tex.a, smoothstep(0.0, -0.45, elevation));
+    if (cov <= 0.002) {
+      outColour = vec4(0.0, 0.0, 0.0, 1.0);
+      return;
+    }
+
+    vec3 rawLin = pow(max(tex.rgb, vec3(0.0)), vec3(2.2));
+    vec3 albedo = rawLin * 0.42;
+    float sunUp = smoothstep(-1.5, 4.0, uSunAltitude);
+    float moonUp = smoothstep(-1.0, 4.0, uMoonAltitude);
+    vec3 direct = uAmbient * 0.65
+                + uSunColour * 0.16 * max(sin(uSunAltitude * RADIANS), 0.12) * sunUp
+                + uMoonColour * 0.60 * moonUp;
+    vec3 lit = albedo * direct;
+
+    if (elevation < 0.0) {
+      vec3 groundFloor = uAmbient * 0.045;
+      lit = mix(groundFloor, lit * mix(0.42, 1.0, exp(elevation * 0.24)), tex.a);
+    }
+
+    float fromSun = abs(wrap180(azimuth - uSunAzimuth)) / 180.0;
+    vec3 air = mix(uHazeAway, uHazeToSun, pow(clamp(1.0 - fromSun, 0.0, 1.0), 1.35));
+    float upper = clamp(elevation / max(uHeight, 0.2), 0.0, 1.0);
+    lit = mix(lit, air * 0.62, mix(0.06, 0.22, upper));
+
+    if (uLights > 0.0 && elevation >= 0.0) {
+      float warmSpot = smoothstep(0.45, 0.85, rawLin.r) * smoothstep(0.04, 0.38, rawLin.r - rawLin.b * 0.85);
+      float brightSpot = smoothstep(0.75, 0.96, dot(rawLin, vec3(0.2126, 0.7152, 0.0722)));
+      lit += vec3(1.8e-4, 1.3e-4, 0.65e-4) * rawLin * max(warmSpot, brightSpot) * uLights;
+    }
+
+    outColour = vec4(lit * cov, 1.0 - cov);
+    return;
+  }
 
   if (uStyle == 3) {
     if (elevation > uHeight * 1.35) {

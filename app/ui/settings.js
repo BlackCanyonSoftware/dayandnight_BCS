@@ -15,9 +15,7 @@
  * @module ui/settings
  */
 
-import { defaultPreset } from "../engine/index.js";
-import { isStyle } from "../engine/sky/skyline.js";
-import { isKind } from "../engine/sky/weather.js";
+import { normalisePreset } from "../engine/defaults.js";
 
 /** @typedef {import("../engine/types.js").Place} Place */
 /** @typedef {import("../engine/types.js").Preset} Preset */
@@ -140,62 +138,10 @@ export function readDocument(raw) {
  */
 function normaliseCfg(raw) {
   const cfg = isRecord(raw) ? raw : {};
-  const presetRaw = isRecord(cfg["preset"]) ? cfg["preset"] : {};
   const placeRaw = isRecord(cfg["place"]) ? cfg["place"] : {};
 
-  const defaults = defaultPreset();
-
   return {
-    preset: {
-      exposure: num(presetRaw["exposure"], defaults.exposure, -8, 8),
-      // null is a real value here - it means "face whichever side of the sky
-      // the sun crosses" - so it is preserved rather than coerced.
-      bearing:
-        presetRaw["bearing"] === null || presetRaw["bearing"] === undefined
-          ? defaults.bearing
-          : num(presetRaw["bearing"], 180, 0, 360),
-      horizon: num(presetRaw["horizon"], defaults.horizon, 0, 1),
-      fieldOfView: num(presetRaw["fieldOfView"], defaults.fieldOfView, 20, 200),
-      whitePoint: num(presetRaw["whitePoint"], defaults.whitePoint, 0.5, 32),
-      groundAlbedo: num(presetRaw["groundAlbedo"], defaults.groundAlbedo, 0, 1),
-      starBrightness: num(presetRaw["starBrightness"], defaults.starBrightness, 0, 8),
-      starSize: num(presetRaw["starSize"], defaults.starSize, 0.5, 6),
-      planets: num(presetRaw["planets"], defaults.planets, 0, 4),
-      twinkle: num(presetRaw["twinkle"], defaults.twinkle, 0, 1),
-      airglow: num(presetRaw["airglow"], defaults.airglow, 0, 1e-4),
-      glare: num(presetRaw["glare"], defaults.glare, 0, 4),
-      bodyScale: num(presetRaw["bodyScale"], defaults.bodyScale, 1, 12),
-      turbidity: num(presetRaw["turbidity"], defaults.turbidity, 0.2, 8),
-      cloudCover: num(presetRaw["cloudCover"], defaults.cloudCover, 0, 1),
-      cloudDrift: num(presetRaw["cloudDrift"], defaults.cloudDrift, 0, 120),
-      // null is a real value here too - it means the simulated weather - so it
-      // is preserved rather than coerced to a direction.
-      cloudWindFrom:
-        presetRaw["cloudWindFrom"] === null || presetRaw["cloudWindFrom"] === undefined
-          ? defaults.cloudWindFrom
-          : num(presetRaw["cloudWindFrom"], 270, 0, 360),
-      cloudScale: num(presetRaw["cloudScale"], defaults.cloudScale, 0.3, 12),
-      cloudSoftness: num(presetRaw["cloudSoftness"], defaults.cloudSoftness, 0.02, 0.6),
-
-      // Checked against the list rather than clamped, because an unknown style
-      // is not a number out of range - it is a word this build does not know,
-      // and the honest answer to that is the default rather than a guess at
-      // which style was meant.
-      skyline: isStyle(presetRaw["skyline"]) ? String(presetRaw["skyline"]) : defaults.skyline,
-      skylineHeight: num(presetRaw["skylineHeight"], defaults.skylineHeight, 0, 25),
-      skylineSeed: Math.round(num(presetRaw["skylineSeed"], defaults.skylineSeed, 0, 9999)),
-      skylineLights: num(presetRaw["skylineLights"], defaults.skylineLights, 0, 1),
-      fog: num(presetRaw["fog"], defaults.fog, 0, 1),
-      precipitation: num(presetRaw["precipitation"], defaults.precipitation, 0, 1),
-      precipitationKind: isKind(presetRaw["precipitationKind"])
-        ? String(presetRaw["precipitationKind"])
-        : defaults.precipitationKind,
-      dayTint: hex(presetRaw["dayTint"], defaults.dayTint),
-      twilightTint: hex(presetRaw["twilightTint"], defaults.twilightTint),
-      nightTint: hex(presetRaw["nightTint"], defaults.nightTint),
-      saturation: num(presetRaw["saturation"], defaults.saturation, 0, 3),
-      contrast: num(presetRaw["contrast"], defaults.contrast, 0.3, 3)
-    },
+    preset: normalisePreset(cfg["preset"]),
     place: {
       // Latitude stops just short of the poles: at exactly 90 the azimuth
       // transform divides by cos(lat), which is zero.
@@ -235,21 +181,6 @@ function normaliseUi(raw) {
   return {
     theme: theme === "light" || theme === "dark" || theme === "system" ? theme : "dark"
   };
-}
-
-/**
- * A `#rrggbb` colour, or the fallback.
- *
- * Checked rather than trusted: a tint reaches a shader as three numbers, and
- * a malformed one would throw out of the render loop rather than quietly
- * looking wrong.
- *
- * @param {unknown} value
- * @param {string} fallback
- * @returns {string}
- */
-function hex(value, fallback) {
-  return typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value) ? value : fallback;
 }
 
 /**

@@ -62,6 +62,11 @@ export const STYLES = [
     id: "trees",
     name: "Treeline",
     hint: "A ragged band of trees along the bottom. Small, busy and close, so it moves the eye along the horizon rather than up it."
+  },
+  {
+    id: "custom",
+    name: "Custom PNG",
+    hint: "Your own horizon image (PNG or WebP with transparent sky). Wraps 360 degrees round north, takes the real day and night light, and can glow at warm lights after dark."
   }
 ];
 
@@ -90,10 +95,12 @@ export function styleIndex(id) {
  *
  * @param {string} id
  * @param {number} height
+ * @param {boolean} [hasCustom]
  * @returns {boolean}
  */
-export function skylineVisible(id, height) {
-  return styleIndex(id) > 0 && height > 0.01;
+export function skylineVisible(id, height, hasCustom = true) {
+  const idx = styleIndex(id);
+  return idx > 0 && height > 0.01 && (idx !== 4 || hasCustom);
 }
 
 /**

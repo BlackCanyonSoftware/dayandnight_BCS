@@ -171,3 +171,18 @@ test("a code made before a setting existed takes its default", async () => {
   assert.equal(preset.cloudCover, defaults.cloudCover, "what it did not");
   assert.equal(preset.skyline, defaults.skyline);
 });
+
+test("a code stays compact and omits bulky custom horizon PNG image data", async () => {
+  const custom = {
+    ...defaultPreset(),
+    skyline: "custom",
+    skylineHeight: 12,
+    skylineImage: "data:image/png;base64," + "AAAA".repeat(2000)
+  };
+  const code = await encodeLook(custom);
+  assert.ok(code.length < 200, `share code stayed compact at ${code.length} chars`);
+  const decoded = await decodeLook(code);
+  assert.equal(decoded.problem, null);
+  assert.equal(decoded.preset?.skyline, "custom");
+  assert.equal(decoded.preset?.skylineImage, null);
+});

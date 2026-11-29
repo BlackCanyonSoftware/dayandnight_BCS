@@ -21,6 +21,7 @@ import { makeWindSeries } from "../engine/sky/wind.js";
 import { conditionsAt, makeConditions } from "../engine/sky/conditions.js";
 import { KINDS as PRECIPITATION_KINDS } from "../engine/sky/weather.js";
 import { WELCOME_STEPS, guideText } from "./guide.js";
+import { encodeHorizonFile } from "./horizon-image.js";
 import { readDocument, writeDocument } from "./settings.js";
 import { decodeLook, encodeLook } from "./share-code.js";
 import * as history from "./history.js";
@@ -296,6 +297,29 @@ function wireControls() {
   bindRange("skylineHeight", (v) => setPreset({ skylineHeight: v }));
   bindRange("skylineSeed", (v) => setPreset({ skylineSeed: Math.round(v) }));
   bindRange("skylineLights", (v) => setPreset({ skylineLights: v }));
+
+  const skylineFile = input("skylineFile");
+  button("skylineFileBtn").addEventListener("click", () => skylineFile.click());
+  skylineFile.addEventListener("change", () => {
+    const file = skylineFile.files?.[0];
+    skylineFile.value = "";
+    if (!file) return;
+    void encodeHorizonFile(file).then((encoded) => {
+      if (!encoded) {
+        notice("Could not read that horizon image. Try a smaller PNG or WebP.");
+        return;
+      }
+      setPreset({ skyline: "custom", skylineImage: encoded });
+      paintFromState();
+      save();
+    });
+  });
+  button("skylineClearBtn").addEventListener("click", () => {
+    if (!preset.skylineImage) return;
+    setPreset({ skylineImage: null });
+    paintFromState();
+    save();
+  });
 
   fillPrecipitationList();
   select("precipitationKind").addEventListener("change", () => {
@@ -728,6 +752,8 @@ function paintFromState() {
   $("#skylineHeightVal").textContent = `${preset.skylineHeight.toFixed(1)}°`;
   $("#skylineSeedVal").textContent = String(preset.skylineSeed);
   $("#skylineLightsVal").textContent = `${Math.round(preset.skylineLights * 100)}%`;
+  $("#skylineImageVal").textContent = preset.skylineImage ? "Loaded" : "None";
+  button("skylineClearBtn").disabled = !preset.skylineImage;
 
   input("fog").value = String(preset.fog);
   input("precipitation").value = String(preset.precipitation);

@@ -60,3 +60,40 @@ export function createSkyTexture(gl, data, width, height, depth) {
     }
   };
 }
+
+/**
+ * Upload a decoded RGBA horizon silhouette panorama (360 degrees horizontally
+ * across S, elevation from zenith-of-silhouette down to horizon along T).
+ *
+ * Wraps horizontally (`REPEAT`) so crossing north has zero seam and clamps
+ * vertically so the sky above stays clear while ground tones ground the bottom.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {number} width
+ * @param {number} height
+ * @param {ArrayBufferView} data
+ * @returns {Texture}
+ */
+export function createHorizonTexture(gl, width, height, data) {
+  const texture = gl.createTexture();
+
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+  gl.bindTexture(gl.TEXTURE_2D, null);
+
+  return {
+    bind(unit) {
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+    },
+    dispose() {
+      gl.deleteTexture(texture);
+    }
+  };
+}

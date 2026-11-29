@@ -174,3 +174,30 @@ test("consent to fetch the real wind is only ever a true boolean, and absent mea
   const { realWind: _unused, ...without } = state();
   assert.equal(writeDocument(without, NOW).cfg.realWind, false);
 });
+
+test("skylineImage accepts valid PNG/WebP data URLs and drops unsafe or path values", () => {
+  const validPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ";
+  const good = readDocument({
+    app: APP,
+    version: 1,
+    cfg: { preset: { skyline: "custom", skylineImage: validPng } }
+  });
+  assert.equal(good.doc?.cfg.preset.skylineImage, validPng);
+
+  for (const bad of [
+    "C:\\Users\\me\\skyline.png",
+    "/etc/passwd",
+    "https://example.com/horizon.png",
+    "data:image/svg+xml;base64,PHN2Zz4=",
+    "javascript:alert(1)",
+    123,
+    "data:image/png;base64," + "A".repeat(800_000)
+  ]) {
+    const out = readDocument({
+      app: APP,
+      version: 1,
+      cfg: { preset: { skyline: "custom", skylineImage: bad } }
+    });
+    assert.equal(out.doc?.cfg.preset.skylineImage, null, `rejected ${String(bad).slice(0, 32)}`);
+  }
+});

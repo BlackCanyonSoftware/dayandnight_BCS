@@ -9,8 +9,14 @@
  * @module engine/defaults
  */
 
+import { isStyle } from "./sky/skyline.js";
+import { isKind } from "./sky/weather.js";
+
 /** @typedef {import("./types.js").Preset} Preset */
 /** @typedef {import("./types.js").Place} Place */
+
+const MAX_HORIZON_DATA_URL_LENGTH = 750_000;
+const DATA_URL_RE = /^data:image\/(png|webp);base64,[A-Za-z0-9+/]+=*$/i;
 
 /**
  * A fresh preset.
@@ -212,6 +218,12 @@ export function defaultPreset() {
     skylineLights: 1,
 
     /**
+     * Custom uploaded horizon silhouette image (validated PNG/WebP data URL).
+     * Null until a user chooses a local silhouette file; never holds filesystem paths.
+     */
+    skylineImage: null,
+
+    /**
      * Mist in the air: zero is clear, one is a fog you cannot see a street
      * through.
      *
@@ -288,3 +300,88 @@ export function resolveBearing(preset, place) {
 export const DRAW_KEYS = new Set(
   /** @type {(keyof Preset)[]} */ (["exposure", "bearing", "horizon", "fieldOfView", "whitePoint"])
 );
+
+/** @param {unknown} value */
+export function sanitiseSkylineImage(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_HORIZON_DATA_URL_LENGTH) return null;
+  return DATA_URL_RE.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * @param {unknown} value
+ * @param {number} fallback
+ * @param {number} lo
+ * @param {number} hi
+ * @returns {number}
+ */
+function num(value, fallback, lo, hi) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(hi, Math.max(lo, value));
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} fallback
+ * @returns {string}
+ */
+function hex(value, fallback) {
+  return typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value) ? value : fallback;
+}
+
+/**
+ * Validate and clamp an untrusted preset object so neither NaN, out-of-range
+ * uniforms, nor unsafe image strings ever reach a renderer.
+ *
+ * @param {unknown} raw
+ * @returns {Preset}
+ */
+export function normalisePreset(raw) {
+  const presetRaw =
+    typeof raw === "object" && raw !== null ? /** @type {Record<string, unknown>} */ (raw) : {};
+  const defaults = defaultPreset();
+
+  return {
+    exposure: num(presetRaw["exposure"], defaults.exposure, -8, 8),
+    bearing:
+      presetRaw["bearing"] === null || presetRaw["bearing"] === undefined
+        ? defaults.bearing
+        : num(presetRaw["bearing"], 180, 0, 360),
+    horizon: num(presetRaw["horizon"], defaults.horizon, 0, 1),
+    fieldOfView: num(presetRaw["fieldOfView"], defaults.fieldOfView, 20, 200),
+    whitePoint: num(presetRaw["whitePoint"], defaults.whitePoint, 0.5, 32),
+    groundAlbedo: num(presetRaw["groundAlbedo"], defaults.groundAlbedo, 0, 1),
+    starBrightness: num(presetRaw["starBrightness"], defaults.starBrightness, 0, 8),
+    starSize: num(presetRaw["starSize"], defaults.starSize, 0.5, 6),
+    planets: num(presetRaw["planets"], defaults.planets, 0, 4),
+    twinkle: num(presetRaw["twinkle"], defaults.twinkle, 0, 1),
+    airglow: num(presetRaw["airglow"], defaults.airglow, 0, 1e-4),
+    glare: num(presetRaw["glare"], defaults.glare, 0, 4),
+    bodyScale: num(presetRaw["bodyScale"], defaults.bodyScale, 1, 12),
+    turbidity: num(presetRaw["turbidity"], defaults.turbidity, 0.2, 8),
+    cloudCover: num(presetRaw["cloudCover"], defaults.cloudCover, 0, 1),
+    cloudDrift: num(presetRaw["cloudDrift"], defaults.cloudDrift, 0, 120),
+    cloudWindFrom:
+      presetRaw["cloudWindFrom"] === null || presetRaw["cloudWindFrom"] === undefined
+        ? defaults.cloudWindFrom
+        : num(presetRaw["cloudWindFrom"], 270, 0, 360),
+    cloudScale: num(presetRaw["cloudScale"], defaults.cloudScale, 0.3, 12),
+    cloudSoftness: num(presetRaw["cloudSoftness"], defaults.cloudSoftness, 0.02, 0.6),
+    skyline: isStyle(presetRaw["skyline"]) ? String(presetRaw["skyline"]) : defaults.skyline,
+    skylineHeight: num(presetRaw["skylineHeight"], defaults.skylineHeight, 0, 25),
+    skylineSeed: Math.round(num(presetRaw["skylineSeed"], defaults.skylineSeed, 0, 9999)),
+    skylineLights: num(presetRaw["skylineLights"], defaults.skylineLights, 0, 1),
+    skylineImage: sanitiseSkylineImage(presetRaw["skylineImage"]),
+    fog: num(presetRaw["fog"], defaults.fog, 0, 1),
+    precipitation: num(presetRaw["precipitation"], defaults.precipitation, 0, 1),
+    precipitationKind: isKind(presetRaw["precipitationKind"])
+      ? String(presetRaw["precipitationKind"])
+      : defaults.precipitationKind,
+    dayTint: hex(presetRaw["dayTint"], defaults.dayTint),
+    twilightTint: hex(presetRaw["twilightTint"], defaults.twilightTint),
+    nightTint: hex(presetRaw["nightTint"], defaults.nightTint),
+    saturation: num(presetRaw["saturation"], defaults.saturation, 0, 3),
+    contrast: num(presetRaw["contrast"], defaults.contrast, 0.3, 3)
+  };
+}

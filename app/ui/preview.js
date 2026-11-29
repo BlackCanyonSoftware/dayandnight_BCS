@@ -17,6 +17,7 @@
 import { DayNightEngine } from "../engine/index.js";
 import { createContext, resizeToSurface } from "../engine/gl/context.js";
 import { advance, currentT } from "./clock.js";
+import { createHorizonSync } from "./horizon-image.js";
 import { MAX_PREVIEW_WIDTH, starScale } from "./scale.js";
 import { conditions, fps, place, preset, span, wind } from "./state.js";
 
@@ -45,11 +46,13 @@ export function createPreview(canvas, onFrame) {
     },
     onRestored: () => {
       engine.build();
+      horizonSync.reset();
       shown = null;
     }
   });
 
   const engine = new DayNightEngine(managed.gl);
+  const horizonSync = createHorizonSync();
 
   /** @type {number | null} */
   let timer = null;
@@ -83,6 +86,9 @@ export function createPreview(canvas, onFrame) {
     const t = currentT(realNow);
     const s = span();
 
+    horizonSync.sync(engine, preset.skylineImage, () => {
+      shown = null;
+    });
     engine.setPreset(preset);
 
     /** @type {import("../engine/types.js").FrameRequest} */

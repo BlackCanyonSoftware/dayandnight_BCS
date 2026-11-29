@@ -721,12 +721,14 @@ button.primary:active:not(:disabled) {
   word-break: break-all;
 }
 
-.row.shareactions {
+.row.shareactions,
+.horizonactions {
   display: flex;
   gap: var(--s-2);
 }
 
-.row.shareactions button {
+.row.shareactions button,
+.horizonactions button {
   flex: 1 1 0;
 }
 
