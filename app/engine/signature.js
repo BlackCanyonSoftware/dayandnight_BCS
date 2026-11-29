@@ -142,7 +142,11 @@ function motionParts(preset, sun, t, place, span) {
 
   const moon = moonPosition(t, place);
   if (moon.altitude > -2) {
-    parts.push(Math.round(moon.azimuth / pixel), Math.round(moon.altitude / pixel));
+    parts.push(
+      Math.round(moon.azimuth / pixel),
+      Math.round(moon.altitude / pixel),
+      Math.round(moon.illumination * 100)
+    );
   }
 
   // Dark enough for stars to be seen at all. Earlier than that the sky's own

@@ -135,6 +135,13 @@ export const LAYERS = [
 export const CLOUD_SUNLIGHT = 0.9;
 
 /**
+ * How much of the moon's disc radiance reaches clouds as moonlight.
+ * Scaled alongside night airglow and auto-exposure caps so full-moon nights
+ * cast pale silver relief onto cloud layers without turning dark skies milky.
+ */
+export const CLOUD_MOONLIGHT = 0.08;
+
+/**
  * The length of one unit of the noise's third axis, in seconds.
  *
  * **Not a lifetime**, and the first version of this comment said it was: that

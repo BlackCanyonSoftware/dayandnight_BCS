@@ -52,7 +52,13 @@ import { tintFor } from "./sky/grade.js";
 import { defaultPreset, resolveBearing } from "./defaults.js";
 import { frameSignature } from "./signature.js";
 import { verticalDegrees } from "./view.js";
-import { CLOUD_SUNLIGHT, cloudsVisible, driftCells, evolution } from "./sky/clouds.js";
+import {
+  CLOUD_MOONLIGHT,
+  CLOUD_SUNLIGHT,
+  cloudsVisible,
+  driftCells,
+  evolution
+} from "./sky/clouds.js";
 import { cityActivity, lightsOn, skylineVisible, styleIndex } from "./sky/skyline.js";
 import { kindIndex, phases, slant, weatherVisible } from "./sky/weather.js";
 import { effectivePreset } from "./sky/conditions.js";
@@ -430,6 +436,7 @@ export class DayNightEngine {
     // density or stars are half the size they should be on a 4K screen.
     gl.uniform1f(stars.uniform("uSize"), this.preset.starSize * (request.pixelRatio || 1));
     gl.uniform1f(stars.uniform("uTwinkle"), this.preset.twinkle);
+    gl.uniform1f(stars.uniform("uTurbidity"), this.preset.turbidity);
     // A phase in 0..1 rather than a raw time: sine is periodic, so the wrap
     // from 1 back to 0 is continuous, and no float has to hold a timestamp in
     // milliseconds at single precision.
@@ -512,11 +519,14 @@ export class DayNightEngine {
       gl.uniform1f(bodies.uniform("uPhase"), body.phase);
       gl.uniform1f(bodies.uniform("uPixelsPerDegree"), span.w / this.preset.fieldOfView);
       gl.uniform1f(bodies.uniform("uLimbAngle"), body.limbAngle);
+      gl.uniform1f(bodies.uniform("uIsMoon"), body === moon ? 1 : 0);
 
       gl.drawArrays(gl.POINTS, 0, 1);
     }
 
     gl.bindVertexArray(null);
+
+    const moonLit = moon.altitude > -2 ? (1 + moon.phase) * 0.5 : 0;
 
     /* --------------------------------------------- 4. the clouds, over it all */
 
@@ -561,6 +571,15 @@ export class DayNightEngine {
       // been.
       const ambient = ambientFor(sun.altitude);
       gl.uniform3f(clouds.uniform("uAmbient"), ambient[0], ambient[1], ambient[2]);
+
+      gl.uniform1f(clouds.uniform("uMoonAltitude"), moon.altitude);
+      gl.uniform1f(clouds.uniform("uMoonAzimuth"), moon.azimuth);
+      gl.uniform3f(
+        clouds.uniform("uMoonColour"),
+        moon.radiance[0] * moonLit * CLOUD_MOONLIGHT,
+        moon.radiance[1] * moonLit * CLOUD_MOONLIGHT,
+        moon.radiance[2] * moonLit * CLOUD_MOONLIGHT
+      );
 
       gl.uniform1f(clouds.uniform("uCover"), this.preset.cloudCover);
       gl.uniform1f(clouds.uniform("uSoftness"), this.preset.cloudSoftness);
@@ -647,7 +666,6 @@ export class DayNightEngine {
       );
       gl.uniform1f(skyline.uniform("uSunAltitude"), sun.altitude);
 
-      const moonLit = moon.altitude > -2 ? (1 + moon.phase) * 0.5 : 0;
       gl.uniform1f(skyline.uniform("uMoonAltitude"), moon.altitude);
       gl.uniform1f(skyline.uniform("uMoonAzimuth"), moon.azimuth);
       gl.uniform3f(

@@ -276,6 +276,7 @@ uniform float uBrightness;
 uniform float uSize;           // base point size, device pixels
 uniform float uTwinkle;        // 0 none, 1 plenty
 uniform float uTwinklePhase;   // 0..1, wraps continuously
+uniform float uTurbidity;      // atmospheric haziness for low-elevation extinction
 
 out vec3 vColour;
 out float vRadiance;
@@ -349,8 +350,16 @@ void main() {
   float flicker = 1.0 + uTwinkle * (planet ? 0.3 : 1.0) * nearHorizon * 0.55 *
     sin((uTwinklePhase + hash) * 2.0 * PI * 7.0 + hash * 31.0);
 
+  // Kasten-Young optical airmass extinction: zenith stays crystal clear while
+  // low stars attenuate and redden subtly through the horizon airmass.
+  float altC = max(altitude, 0.2);
+  float airmass = 1.0 / (sin(altC * RADIANS) + 0.15 * pow(altC + 3.885, -1.253));
+  float dm = max(airmass - 1.0, 0.0) * (0.45 + 0.35 * max(uTurbidity, 0.2));
+  float horizonFade = smoothstep(-0.35, 1.5, altitude);
+  vec3 extinction = exp(-vec3(0.055, 0.082, 0.125) * dm) * horizonFade;
+
   vRadiance = radiance * uBrightness * max(flicker, 0.0);
-  vColour = planet ? aTint : starColour(hash);
+  vColour = (planet ? aTint : starColour(hash)) * extinction;
 
   // Brighter stars are drawn larger as well as more intensely, which is how
   // both a camera and an eye behave. Without it the bright stars clip to
@@ -494,10 +503,42 @@ uniform float uPhase;          // cos of the phase angle: 1 full, 0 half, -1 new
 uniform float uLimbAngle;      // degrees from up, towards the lit side
 uniform float uGlare;
 uniform float uPixelsPerDegree;
+uniform float uIsMoon;         // 1 for the moon (maria and earthshine), 0 for the sun
 
 out vec4 fragColor;
 
 const float RADIANS = 3.14159265358979 / 180.0;
+
+float moonHash(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+float moonNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = p - i;
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(moonHash(i), moonHash(i + vec2(1.0, 0.0)), u.x),
+    mix(moonHash(i + vec2(0.0, 1.0)), moonHash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float moonFbm(vec2 p, int octaves) {
+  float sum = 0.0;
+  float amp = 0.5;
+  float tot = 0.0;
+  for (int i = 0; i < 3; i++) {
+    if (i >= octaves) break;
+    sum += amp * moonNoise(p);
+    tot += amp;
+    p = p * 2.07 + vec2(13.1, 7.7);
+    amp *= 0.5;
+  }
+  return sum / max(tot, 1e-5);
+}
 
 void main() {
   // gl_PointCoord runs down the sprite, so y is flipped to put up at the top.
@@ -544,6 +585,22 @@ void main() {
     lit = disc * smoothstep(terminator - 0.035, terminator + 0.035, along);
   }
 
+  vec3 discTint = vec3(1.0);
+  float earthshine = 0.0;
+  if (uIsMoon > 0.5 && disc > 0.0) {
+    vec2 uv = fromCentre / max(uAngularRadius, 1e-6);
+    float z = sqrt(max(0.0, 1.0 - min(dot(uv, uv), 1.0)));
+    vec2 p = uv + vec2(0.14, -0.09);
+    float m1 = moonFbm(p * 2.1 + vec2(1.4, 2.7), 3);
+    float m2 = moonFbm(p * 6.4 + vec2(4.2, 1.9), 2);
+    float basin = smoothstep(0.42, 0.68, m1 * 0.72 + (1.0 - m2) * 0.28);
+    float craters = 0.93 + 0.13 * moonFbm(p * 13.5 + vec2(8.3, 5.1), 2);
+    // Keep maria basalt well above 0.58 linear so lit-area phase checks match exact geometry.
+    float mariaAlb = mix(1.0, 0.62, basin) * craters * mix(0.90, 1.0, pow(z, 0.20));
+    discTint = mix(vec3(1.02, 1.00, 0.96), vec3(0.92, 0.95, 1.00), basin) * mariaAlb;
+    earthshine = (disc - lit) * 0.022 * (0.45 + 0.55 * mariaAlb) * max(1.0 - max(uPhase, 0.0), 0.0);
+  }
+
   // Glare. A tight ring plus a broad haze; both fall away from the disc's own
   // edge rather than from its centre, so a larger body glares more.
   float beyond = max(distance, uAngularRadius) / uAngularRadius;
@@ -557,7 +614,7 @@ void main() {
 
   float glare = uGlare * (tight + broad) * (1.0 - disc) * fade;
 
-  fragColor = vec4(uRadiance * (lit + glare), 1.0);
+  fragColor = vec4(uRadiance * (lit * discTint + earthshine * vec3(0.76, 0.86, 1.05) + glare), 1.0);
 }
 `;
 
@@ -583,7 +640,7 @@ const LAYER_CALLS = (() => {
 
   return LAYERS.map(
     (layer, i) =>
-      `depth += layerDepth(dir, ${float(layer.height)}, ${float(layer.scale)}, ` +
+      `acc += layerSample(dir, lightDir, ${float(layer.height)}, ${float(layer.scale)}, ` +
       `vec2(uDriftX[${i}], uDriftZ[${i}]), ${float(layer.weight)});`
   ).join("\n  ");
 })();
@@ -631,6 +688,10 @@ uniform float uSunAzimuth;
 uniform vec3 uSunColour;
 uniform vec3 uAmbient;
 
+uniform float uMoonAltitude;
+uniform float uMoonAzimuth;
+uniform vec3 uMoonColour;
+
 uniform float uCover;
 uniform float uSoftness;
 uniform vec3 uDriftX;
@@ -639,6 +700,8 @@ uniform float uEvolution;
 uniform float uScale;
 
 out vec4 outColour;
+
+const float EARTH_RADIUS = 6371000.0;
 
 // A hash with no trigonometry in it. sin-based hashes band visibly on some
 // drivers at the precision this needs, and the banding looks exactly like a
@@ -715,7 +778,7 @@ float fbm(vec3 p, int octaves) {
 // The warp is what turns fBm from a grey crust into something with billows in
 // it. Two octaves is enough; a third costs four more noise evaluations for a
 // difference nobody sees at this scale.
-float cloudDensity(vec3 p) {
+float cloudDensity(vec3 p, float height) {
   // Whole-number offsets again: a fractional one shifts the lattice relative
   // to the period and reintroduces the seam the wrapping exists to remove.
   vec3 warp = vec3(
@@ -724,55 +787,52 @@ float cloudDensity(vec3 p) {
     fbm(p + vec3(73.0, 29.0, 53.0), 2)
   );
 
-  // The warp displacement is what turns fBm from a grey crust into something
-  // with billows in it. It is not periodic itself - it is a small local
-  // displacement of a periodic field, which stays periodic.
-  return fbm(p + 1.9 * (warp - 0.5), 4);
+  // High cirrus layers stretch into silky ice-shear filaments; lower cumulus
+  // puffs bulge isotropically. Both keep p tied directly to driftCells().
+  vec3 disp = 1.9 * (warp - 0.5);
+  if (height > 5000.0) disp *= vec3(1.55, 1.0, 0.55);
+
+  return fbm(p + disp, 4);
 }
 
-// One layer's optical depth along the view ray. Zero where the ray never
-// reaches the plane, which is everything at and below the horizon: clouds are
-// above you, and drawing them below it would put them in the ground.
-float layerDepth(vec3 dir, float height, float scale, vec2 drift, float weight) {
-  if (dir.y < 0.02) return 0.0;
+// One layer's optical depth and volumetric self-shadow occlusion. Curved Earth
+// shell intersection lets clouds reach all the way down into horizon haze
+// smoothly instead of snapping off at 1.15 degrees.
+vec2 layerSample(vec3 dir, vec3 lightDir, float height, float scale, vec2 drift, float weight) {
+  if (dir.y < 0.001) return vec2(0.0);
 
-  float distance = height / dir.y;
+  float distance =
+    -EARTH_RADIUS * dir.y +
+    sqrt(EARTH_RADIUS * EARTH_RADIUS * dir.y * dir.y + height * (2.0 * EARTH_RADIUS + height));
 
-  // Where the ray meets the plane, in kilometres, so the noise scale is a
+  // Where the ray meets the shell, in kilometres, so the noise scale is a
   // number a person can reason about.
   vec2 at = dir.xz * (distance / 1000.0);
 
   // Divided into lattice cells FIRST, then offset. The drift arrives already
-  // counted in cells, along both axes, because that is the only place the wrap can be exactly
-  // one period - see driftCells() for what happens when it is not.
+  // counted in cells, along both axes, because that is the only place the wrap
+  // can be exactly one period.
   float cellKm = max(scale * uScale, 0.05);
   vec3 p = vec3(at.x / cellKm + drift.x, uEvolution, at.y / cellKm + drift.y);
-  float density = cloudDensity(p);
+  float distKm = distance / 1000.0;
+  float raw = cloudDensity(p, height);
 
-  // Coverage as a threshold, not a multiply. Multiplying fades the whole field
-  // towards transparent and gives a permanent overcast haze; thresholding
-  // dissolves it into separate clouds with sky between them, which is what
-  // less cloud actually looks like.
-  //
-  // The range is set against the distribution this fBm actually has, which is
-  // centred near 0.5 and rarely leaves 0.2 to 0.8 - four octaves of value
-  // noise, normalised, so the tails are thin. Three layers then stack on top
-  // of one another, which compresses it further.
-  //
-  // Measured, with the first mapping of 0.85 down to 0.15: a cover setting of
-  // 0.3 gave 13 per cent of the sky, 0.4 gave 39, 0.5 gave 74 and 0.6 gave 96.
-  // Everything happened between a third and two thirds of the slider and the
-  // rest of it did nothing. Inverting that measurement gives the range below,
-  // which runs about linearly: 0.3 of the setting is a bit under a third of
-  // the sky, and 0.7 is a bit over two thirds.
+  // One periodic tap shifted toward the light (sun or moon) detects thicker
+  // neighbouring billows that cast undersides and leeward bellies into shadow.
+  float stepLen = height < 2000.0 ? 0.34 : 0.20;
+  float litSample = fbm(p + vec3(lightDir.x * stepLen, 0.0, lightDir.z * stepLen), 2);
+  float occl = clamp((litSample - raw) * 3.4 + 0.18, 0.0, 1.0);
+  if (height > 5000.0) occl *= 0.35;
+
   float edge = mix(0.70, 0.40, uCover);
-  density = smoothstep(edge, edge + uSoftness, density);
+  float soft = height > 5000.0 ? uSoftness * 1.45 : uSoftness;
+  float density = smoothstep(edge, edge + soft, raw);
 
-  // The far fade, where the plane is edge-on and the sample stops meaning
-  // anything - and where a real cloudscape turns into a band of haze.
-  float far = 1.0 - smoothstep(35.0, 70.0, distance / 1000.0);
+  float s = smoothstep(22.0, 112.0, distKm);
+  float far = (1.0 - s) * (1.0 - s);
 
-  return density * weight * far;
+  float depth = density * weight * far;
+  return vec2(depth, occl * depth);
 }
 
 void main() {
@@ -790,8 +850,26 @@ void main() {
     ce * cos(azimuth * RADIANS)
   );
 
-  float depth = 0.0;
+  float sce = cos(uSunAltitude * RADIANS);
+  vec3 toSun = vec3(
+    sce * sin(uSunAzimuth * RADIANS),
+    sin(uSunAltitude * RADIANS),
+    sce * cos(uSunAzimuth * RADIANS)
+  );
+
+  float mce = cos(uMoonAltitude * RADIANS);
+  vec3 toMoon = vec3(
+    mce * sin(uMoonAzimuth * RADIANS),
+    sin(uMoonAltitude * RADIANS),
+    mce * cos(uMoonAzimuth * RADIANS)
+  );
+
+  vec3 lightDir = uSunAltitude > -4.0 ? toSun : toMoon;
+
+  vec2 acc = vec2(0.0);
   ${LAYER_CALLS}
+
+  float depth = acc.x;
 
   // Nothing here. Alpha of one leaves what is already in the target exactly
   // as it was - see the blend note at the bottom.
@@ -800,15 +878,14 @@ void main() {
     return;
   }
 
-  // How much of the sky behind still gets through.
-  float transmittance = exp(-depth * 3.2);
+  float shade = clamp(acc.y / max(depth, 1e-4), 0.0, 1.0);
 
-  float sce = cos(uSunAltitude * RADIANS);
-  vec3 toSun = vec3(
-    sce * sin(uSunAzimuth * RADIANS),
-    sin(uSunAltitude * RADIANS),
-    sce * cos(uSunAzimuth * RADIANS)
-  );
+  // How much of the sky behind still gets through, softened into atmospheric
+  // clarity near the horizon so thick cloud banks dissolve smoothly rather than
+  // stepping abruptly right above elevation = 0.
+  float horizClarity = smoothstep(0.001, 0.085, dir.y);
+  float transmittance = mix(1.0, exp(-depth * 3.2), horizClarity);
+
   float cosTheta = dot(dir, toSun);
 
   // Strong forward scattering, which is why a cloud in front of the sun has a
@@ -817,15 +894,17 @@ void main() {
   // by the long path through the atmosphere, so a cloud lit edge-on at dawn is
   // lit in the colour the dawn actually is.
   float forward = miePhaseCloud(cosTheta, 0.72);
+  float moonFwd = miePhaseCloud(dot(dir, toMoon), 0.70);
 
-  // Deeper parts are darker, because less of the sun reaches them. One
-  // exponential rather than a second march: the difference is invisible
-  // against a sky and the march would roughly triple the pass.
+  // Deeper parts and thick leeward bases are darker, keeping exposed cloud tops
+  // bright while sculpting puffy undersides with 3D relief.
   float lit = exp(-depth * 1.1);
+  float directShade = mix(1.22, 0.45, shade);
 
-  vec3 sunlit = uSunColour * (forward + 0.22) * lit;
-  vec3 ambient = uAmbient * (0.55 + 0.45 * lit);
-  vec3 cloud = sunlit + ambient;
+  vec3 sunlit = uSunColour * (forward + 0.22) * lit * directShade;
+  vec3 moonlit = uMoonColour * (moonFwd + 0.26) * lit * mix(1.15, 0.55, shade);
+  vec3 ambient = uAmbient * (0.42 + 0.58 * lit * mix(1.0, 0.65, shade));
+  vec3 cloud = sunlit + moonlit + ambient;
 
   // Written as a blend rather than by reading the target back.
   //

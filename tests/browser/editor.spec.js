@@ -921,6 +921,118 @@ test("the moon is drawn at the phase the astronomy computes (US-004)", async ({ 
   }
 });
 
+test("moon renders lunar maria surface variation and crescent earthshine (US-004)", async ({
+  page
+}) => {
+  const details = await page.evaluate(async () => {
+    const { DayNightEngine, defaultPreset, moonPosition, sunPosition } =
+      await import("/engine/index.js");
+
+    const W = 300;
+    const H = 300;
+    const fov = 24;
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const gl = canvas.getContext("webgl2", { antialias: false, preserveDrawingBuffer: true });
+    const engine = new DayNightEngine(gl);
+    const place = { lat: 39.7, lon: -105 };
+
+    const inspectMoon = (t) => {
+      const m = moonPosition(t, place);
+      engine.setPreset({
+        ...defaultPreset(),
+        bearing: m.azimuth,
+        fieldOfView: fov,
+        horizon: 0.5 + m.altitude / (fov * (H / W)),
+        bodyScale: 10,
+        glare: 0,
+        airglow: 0,
+        starBrightness: 0,
+        planets: 0
+      });
+      engine.render({
+        t,
+        place,
+        crop: { x: 0, y: 0, w: W, h: H },
+        span: { w: W, h: H },
+        pixelRatio: 1
+      });
+      const px = new Uint8Array(W * H * 4);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+
+      const radius = 0.2724 * 10 * (W / fov);
+      const cx = W / 2;
+      const cy = H / 2;
+      let peak = 0;
+      for (let i = 0; i < px.length; i += 4) peak = Math.max(peak, px[i]);
+
+      const litVals = [];
+      const darkVals = [];
+      for (let y = 0; y < H; y += 1) {
+        for (let x = 0; x < W; x += 1) {
+          const r = Math.hypot(x - cx, y - cy);
+          if (r > radius * 0.8) continue;
+          const i = (y * W + x) * 4;
+          const lum = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+          if (px[i] > peak * 0.45) litVals.push(lum);
+          else darkVals.push(lum);
+        }
+      }
+      const mean = (arr) => arr.reduce((a, b) => a + b, 0) / Math.max(arr.length, 1);
+      const litMean = mean(litVals);
+      const mariaSd = Math.sqrt(
+        litVals.reduce((a, b) => a + (b - litMean) ** 2, 0) / Math.max(litVals.length, 1)
+      );
+      return {
+        illumination: m.illumination,
+        mariaSd,
+        darkCount: darkVals.length,
+        earthshineMean: mean(darkVals)
+      };
+    };
+
+    let gibbousT = null;
+    let crescentT = null;
+    for (let d = 0; d < 45; d += 1) {
+      for (let h = 0; h < 24; h += 1) {
+        const cand = Date.UTC(2026, 9, 1 + d, h, 0);
+        const sun = sunPosition(cand, place);
+        const m = moonPosition(cand, place);
+        if (sun.altitude < -6 && m.altitude > 18 && m.illumination > 0.85 && !gibbousT) {
+          gibbousT = cand;
+        }
+        if (
+          sun.altitude < -6 &&
+          m.altitude > 8 &&
+          m.illumination > 0.1 &&
+          m.illumination < 0.35 &&
+          !crescentT
+        ) {
+          crescentT = cand;
+        }
+      }
+    }
+    return {
+      gibbous: gibbousT ? inspectMoon(gibbousT) : null,
+      crescent: crescentT ? inspectMoon(crescentT) : null
+    };
+  });
+
+  expect(details.gibbous).not.toBeNull();
+  expect(details.crescent).not.toBeNull();
+  expect(
+    details.gibbous.mariaSd,
+    "lunar disc should show textured maria rather than flat fill"
+  ).toBeGreaterThan(6);
+  expect(details.crescent.darkCount).toBeGreaterThan(100);
+  expect(
+    details.crescent.earthshineMean,
+    "unlit side of a crescent moon should receive subtle earthshine"
+  ).toBeGreaterThan(4);
+  expect(details.crescent.earthshineMean).toBeLessThan(45);
+});
+
 test("the sun is drawn where it is, and sets behind the horizon", async ({ page }) => {
   const result = await page.evaluate(async () => {
     const { DayNightEngine, defaultPreset, sunPosition, resolveBearing } =
@@ -1595,6 +1707,206 @@ test("the clouds travel the way the wind direction says (US-030)", async ({ page
     Math.abs(shifts[180]),
     `a wind along the view moved them ${shifts[180]} px sideways, against ${shifts[90]} across`
   ).toBeLessThan(Math.abs(shifts[90]) / 2);
+});
+
+test("full moonlight illuminates night clouds and clouds taper smoothly to the horizon (US-030)", async ({
+  page
+}) => {
+  const result = await page.evaluate(async () => {
+    const { DayNightEngine, defaultPreset, moonPosition, sunPosition } =
+      await import("/engine/index.js");
+
+    const W = 480;
+    const H = 270;
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const gl = canvas.getContext("webgl2", { antialias: false, preserveDrawingBuffer: true });
+    const engine = new DayNightEngine(gl);
+    const place = { lat: 39.74, lon: -104.99 };
+
+    // Full moon high in a dark night sky (Oct 26 2026, 07:30 UTC).
+    const fullNight = Date.UTC(2026, 9, 26, 7, 30);
+    const fullMoon = moonPosition(fullNight, place);
+
+    // Same clock time on a dark new moon night (Nov 9 2026, 07:30 UTC).
+    const newNight = Date.UTC(2026, 10, 9, 7, 30);
+    const newMoon = moonPosition(newNight, place);
+
+    const draw = (preset, t) => {
+      engine.setPreset(preset);
+      engine.render({
+        t,
+        place,
+        crop: { x: 0, y: 0, w: W, h: H },
+        span: { w: W, h: H },
+        pixelRatio: 1
+      });
+      const px = new Uint8Array(W * H * 4);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return px;
+    };
+
+    const nightBase = {
+      ...defaultPreset(),
+      cloudCover: 0.78,
+      cloudDrift: 0,
+      bearing: (fullMoon.azimuth + 38) % 360,
+      fieldOfView: 60,
+      starBrightness: 0,
+      planets: 0,
+      airglow: 0
+    };
+    const fullPx = draw(nightBase, fullNight);
+    const clearFull = draw({ ...nightBase, cloudCover: 0 }, fullNight);
+    const newPx = draw(nightBase, newNight);
+
+    // Measure cloud glow difference in the upper sky around the full moon azimuth.
+    const bandMean = (px) => {
+      let sum = 0;
+      let n = 0;
+      for (let y = Math.floor(H * 0.25); y < Math.floor(H * 0.75); y += 2) {
+        for (let x = Math.floor(W * 0.25); x < Math.floor(W * 0.75); x += 2) {
+          const i = (y * W + x) * 4;
+          sum += 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+          n += 1;
+        }
+      }
+      return sum / n;
+    };
+
+    // Check daytime overcast smoothness across the 0..1.9 deg horizon band (no 1.15 deg cliff).
+    const noon = Date.UTC(2026, 5, 21, 18, 0);
+    const noonCloud = draw(
+      { ...defaultPreset(), cloudCover: 1.0, bearing: 0, horizon: 0.82 },
+      noon
+    );
+    const noonClear = draw({ ...defaultPreset(), cloudCover: 0, bearing: 0, horizon: 0.82 }, noon);
+    const horizonRow = Math.round(H * 0.82);
+    let maxStep = 0;
+    let prevDiff = null;
+    for (let row = horizonRow - 12; row <= horizonRow - 1; row += 1) {
+      const y = H - 1 - row;
+      let diff = 0;
+      for (let x = 0; x < W; x += 2) {
+        const i = (y * W + x) * 4;
+        diff += noonCloud[i] - noonClear[i];
+      }
+      diff /= W / 2;
+      if (prevDiff !== null) maxStep = Math.max(maxStep, Math.abs(diff - prevDiff));
+      prevDiff = diff;
+    }
+
+    return {
+      sunFull: sunPosition(fullNight, place).altitude,
+      moonAlt: fullMoon.altitude,
+      moonIllum: fullMoon.illumination,
+      newIllum: newMoon.illumination,
+      fullCloud: bandMean(fullPx),
+      clearFull: bandMean(clearFull),
+      newCloud: bandMean(newPx),
+      maxHorizonStep: maxStep
+    };
+  });
+
+  expect(result.sunFull).toBeLessThan(-18);
+  expect(result.moonAlt).toBeGreaterThan(20);
+  expect(result.moonIllum).toBeGreaterThan(0.85);
+  expect(result.newIllum).toBeLessThan(0.1);
+  expect(
+    result.fullCloud,
+    "clouds on a full moon night should reflect moonlight rather than staying dark"
+  ).toBeGreaterThan(result.newCloud + 2);
+  expect(
+    result.fullCloud,
+    "moonlit clouds should add light near the moon against the dark clear sky"
+  ).toBeGreaterThan(result.clearFull - 1);
+  // Clouds naturally have ~6-10 levels of row-to-row internal billow variance at 270px tall;
+  // the hard dir.y = 0.02 cliff in earlier builds stepped by > 40 levels at once.
+  expect(
+    result.maxHorizonStep,
+    "clouds should fade smoothly down to the horizon with no hard cut at 1.15 deg"
+  ).toBeLessThan(12);
+});
+
+test("stars near the horizon attenuate with turbidity through atmospheric airmass (US-005)", async ({
+  page
+}) => {
+  const counts = await page.evaluate(async () => {
+    const { DayNightEngine, defaultPreset } = await import("/engine/index.js");
+    const W = 640;
+    const H = 360;
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const gl = canvas.getContext("webgl2", { antialias: false, preserveDrawingBuffer: true });
+    const engine = new DayNightEngine(gl);
+    const place = { lat: 39.74, lon: -104.99 };
+    const night = Date.UTC(2026, 8, 23, 8, 30);
+
+    const sampleStars = (turbidity) => {
+      engine.setPreset({
+        ...defaultPreset(),
+        horizon: 0.92,
+        bearing: 180,
+        fieldOfView: 100,
+        turbidity,
+        starBrightness: 1.8,
+        twinkle: 0,
+        airglow: 0,
+        planets: 0
+      });
+      engine.render({
+        t: night,
+        place,
+        crop: { x: 0, y: 0, w: W, h: H },
+        span: { w: W, h: H },
+        pixelRatio: 2
+      });
+      const px = new Uint8Array(W * H * 4);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+
+      const bandSum = (fromYFrac, toYFrac) => {
+        let sum = 0;
+        const y0 = Math.floor(H * fromYFrac);
+        const y1 = Math.floor(H * toYFrac);
+        for (let y = y0; y < y1; y += 1) {
+          for (let x = 0; x < W; x += 1) {
+            const i = (y * W + x) * 4;
+            const lum = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+            if (lum > 35) sum += lum;
+          }
+        }
+        return sum;
+      };
+
+      // readPixels is bottom-up: y=0.08..0.22 is just above the 0.92 horizon (0..8 deg).
+      return {
+        low: bandSum(0.09, 0.22),
+        high: bandSum(0.55, 0.95)
+      };
+    };
+
+    const clear = sampleStars(0.8);
+    const turbid = sampleStars(4.5);
+    return {
+      lowRatio: turbid.low / Math.max(clear.low, 1),
+      highRatio: turbid.high / Math.max(clear.high, 1),
+      clearLow: clear.low,
+      clearHigh: clear.high
+    };
+  });
+
+  expect(counts.clearLow).toBeGreaterThan(200);
+  expect(counts.clearHigh).toBeGreaterThan(500);
+  expect(
+    counts.highRatio,
+    "overhead stars barely lose brightness with higher turbidity"
+  ).toBeGreaterThan(0.75);
+  expect(
+    counts.lowRatio,
+    "low stars near the horizon attenuate noticeably in hazy airmass"
+  ).toBeLessThan(counts.highRatio * 0.72);
 });
 
 test("a skyline stands on the horizon and leaves the sky alone (US-032)", async ({ page }) => {
