@@ -3468,6 +3468,60 @@ test("far fewer windows are lit at two in the morning than at nine in the evenin
   expect(lit.small).toBeLessThan(lit.evening * 0.75);
 });
 
+test("below the city skyline, the waterfront reflects the sky and lights instead of sitting flat", async ({
+  page
+}) => {
+  await cityHarness(page);
+  const water = await page.evaluate(() => {
+    const c = window.__city;
+    const noon = c.draw({}, c.noon);
+    const night = c.draw({}, c.night);
+    const nightOff = c.draw({ skylineLights: 0 }, c.night);
+
+    // Well below the 0.82 horizon: the river foreground, not the buildings.
+    const fromRow = Math.floor(c.H * 0.85);
+    const toRow = c.H - 4;
+    const stats = (px) => {
+      let sum = 0;
+      let sum2 = 0;
+      let n = 0;
+      let warmLights = 0;
+      for (let row = fromRow; row < toRow; row += 1) {
+        const y = c.H - 1 - row;
+        for (let x = 0; x < c.W; x += 2) {
+          const i = (y * c.W + x) * 4;
+          const lum = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+          sum += lum;
+          sum2 += lum * lum;
+          n += 1;
+          if (lum > 40 && px[i] > px[i + 2] + 10) warmLights += 1;
+        }
+      }
+      const mean = sum / n;
+      const sd = Math.sqrt(Math.max(0, sum2 / n - mean * mean));
+      return { mean, sd, warmLights };
+    };
+
+    return {
+      noon: stats(noon),
+      night: stats(night),
+      nightOff: stats(nightOff)
+    };
+  });
+
+  // By day the river shows reflected sky gradient and rippled city reflections,
+  // not a uniform solid slab.
+  expect(water.noon.sd, "daytime river should have reflected variation").toBeGreaterThan(4);
+
+  // At night, city windows shimmer down into the river and vanish with the lights.
+  expect(water.night.warmLights, "night river should reflect warm city lights").toBeGreaterThan(
+    120
+  );
+  expect(water.nightOff.warmLights, "no reflected lights when city lights are off").toBeLessThan(
+    10
+  );
+});
+
 /* ---------------------------------------------------------------- weather */
 
 /**
@@ -3579,6 +3633,42 @@ test("with no weather set the picture is exactly what it was, and fog flattens i
     `fog should flatten the sky: ${result.contrastDry} became ${result.contrastFog}`
   ).toBeLessThan(result.contrastDry * 0.5);
   expect(result.highFog).toBeGreaterThan(result.highDry + 20);
+});
+
+test("night fog over a city has no sharp horizontal cut at the horizon", async ({ page }) => {
+  const step = await page.evaluate(
+    async (harness) => {
+      const body = new Function(
+        `return (async () => { ${harness}
+        const night = Date.UTC(2026, 5, 22, 6, 0);
+        // Tiny city height so the horizon itself is visible across every column,
+        // isolating the weather pass's city-glow curve across elevation = 0.
+        const px = draw(
+          { skyline: "city", skylineHeight: 0.02, skylineLights: 1, cloudCover: 0, fog: 0.45 },
+          night
+        );
+        const rowMean = (row) => {
+          const y = H - 1 - row;
+          let sum = 0;
+          for (let x = 0; x < W; x += 1) sum += luma(px, (y * W + x) * 4);
+          return sum / W;
+        };
+        const horizonRow = Math.round(H * 0.82);
+        return {
+          above: rowMean(horizonRow - 3),
+          below: rowMean(horizonRow + 3)
+        };
+      })()`
+      );
+      return body();
+    },
+    weatherHarness(640, 360)
+  );
+
+  expect(
+    Math.abs(step.above - step.below),
+    `fog jumped across the horizon: above=${step.above.toFixed(1)}, below=${step.below.toFixed(1)}`
+  ).toBeLessThan(8);
 });
 
 test("rain falls: it adds streaks, they move, and the same instant is the same rain", async ({

@@ -481,12 +481,16 @@ export class DayNightEngine {
     gl.uniform1f(bodies.uniform("uDegreesPerSpanY"), verticalSpread);
     gl.uniform1f(bodies.uniform("uGlare"), this.preset.glare);
 
+    const moon = moonBody(
+      t,
+      place,
+      transmittanceFor(moonPosition(t, place).altitude, this.preset.turbidity)
+    );
+    const sunDisc = sunBody(t, place, transmittanceFor(sun.altitude, this.preset.turbidity));
+
     // The moon first, so that on the rare occasions they overlap the sun is
     // in front - which, for an eclipse, is the right way round.
-    for (const body of [
-      moonBody(t, place, transmittanceFor(moonPosition(t, place).altitude, this.preset.turbidity)),
-      sunBody(t, place, transmittanceFor(sun.altitude, this.preset.turbidity))
-    ]) {
+    for (const body of [moon, sunDisc]) {
       // Nothing to draw once a body is far enough down that even its glare
       // is below the horizon.
       if (body.altitude < -3) continue;
@@ -592,6 +596,10 @@ export class DayNightEngine {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.SRC_ALPHA);
 
+      skyTexture.bind(0);
+      gl.uniform1i(skyline.uniform("uSky"), 0);
+      gl.uniform1f(skyline.uniform("uTurbidity"), this.preset.turbidity);
+
       gl.uniform2f(skyline.uniform("uResolution"), width, height);
       gl.uniform4f(skyline.uniform("uCrop"), crop.x, crop.y, crop.w, crop.h);
       gl.uniform2f(skyline.uniform("uSpan"), span.w, span.h);
@@ -638,6 +646,16 @@ export class DayNightEngine {
         wallSun[2] * CLOUD_SUNLIGHT
       );
       gl.uniform1f(skyline.uniform("uSunAltitude"), sun.altitude);
+
+      const moonLit = moon.altitude > -2 ? (1 + moon.phase) * 0.5 : 0;
+      gl.uniform1f(skyline.uniform("uMoonAltitude"), moon.altitude);
+      gl.uniform1f(skyline.uniform("uMoonAzimuth"), moon.azimuth);
+      gl.uniform3f(
+        skyline.uniform("uMoonColour"),
+        moon.radiance[0] * moonLit,
+        moon.radiance[1] * moonLit,
+        moon.radiance[2] * moonLit
+      );
 
       quad.bind();
       quad.draw();
@@ -696,6 +714,7 @@ export class DayNightEngine {
           ? lightsOn(sun.altitude) * cityActivity(t, place.lon) * this.preset.skylineLights
           : 0;
       gl.uniform1f(weather.uniform("uCityGlow"), cityLit);
+      gl.uniform1f(weather.uniform("uCitySeed"), this.preset.skylineSeed);
 
       const airToSun = sampleSky(sun.altitude, 1.5, 12);
       const airAway = sampleSky(sun.altitude, 1.5, 168);

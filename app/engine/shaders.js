@@ -84,6 +84,55 @@ float miePhaseCloud(float cosTheta, float g) {
 // that a tall span needs lives in one place with its reasoning.
 `;
 
+/**
+ * Shared 3D scattering-table lookup for any pass that reads the sky directly
+ * (the sky pass itself, and reflective glass and water in the skyline pass).
+ */
+const SKY_LOOKUP = /* glsl */ `
+uniform sampler3D uSky;
+uniform float uSunAltitude;
+uniform float uTurbidity;
+
+float rayleighPhase(float cosTheta) {
+  return (3.0 / (16.0 * PI)) * (1.0 + cosTheta * cosTheta);
+}
+
+float miePhase(float cosTheta, float g) {
+  float g2 = g * g;
+  float numerator = 3.0 * (1.0 - g2) * (1.0 + cosTheta * cosTheta);
+  float denominator = 8.0 * PI * (2.0 + g2) * pow(1.0 + g2 - 2.0 * g * cosTheta, 1.5);
+  return numerator / denominator;
+}
+
+// Look the table up and apply the phase functions, for one direction.
+vec3 skyRadiance(float elevation, float fromSun) {
+  // The two elevation axes are sampled at texel centres, so the encoded value
+  // is already the right coordinate. The azimuth axis stores its endpoints
+  // exactly instead, so it needs the half-texel shift spelled out.
+  vec3 uvw = vec3(
+    encodeElevation(uSunAltitude, SUN_MIN, SUN_MAX),
+    encodeElevation(elevation, VIEW_MIN, VIEW_MAX),
+    ((fromSun / 180.0) * (LUT_AZIMUTH - 1.0) + 0.5) / LUT_AZIMUTH
+  );
+
+  vec4 entry = texture(uSky, uvw);
+
+  // The angle between the view direction and the sun, which both phase
+  // functions turn on. Constant along a view ray, which is exactly why it
+  // could be taken out of the integral and left until now.
+  float cosTheta =
+    sin(elevation * RADIANS) * sin(uSunAltitude * RADIANS) +
+    cos(elevation * RADIANS) * cos(uSunAltitude * RADIANS) * cos(fromSun * RADIANS);
+
+  // Haze is the Mie term, and the table keeps it in its own channel - which
+  // it does because the phase functions had to be applied separately anyway.
+  // So turbidity costs one multiply here, where changing it in the model
+  // would mean rebuilding the table and most of a second of waiting.
+  return entry.rgb * rayleighPhase(cosTheta) +
+         vec3(entry.a) * uTurbidity * miePhase(cosTheta, MIE_G);
+}
+`;
+
 /** The sRGB transfer function and the output dither. Composite pass only. */
 const OUTPUT = /* glsl */ `
 // Exactly the IEC 61966-2-1 transfer function, not the 2.2 power
@@ -130,14 +179,12 @@ export const SKY_FRAG = /* glsl */ `#version 300 es
 precision highp float;
 precision highp sampler3D;
 ${VIEW}
+${SKY_LOOKUP}
 
 uniform vec2 uResolution;
 uniform vec4 uCrop;
 uniform vec2 uSpan;
 
-uniform sampler3D uSky;
-
-uniform float uSunAltitude;
 uniform float uSunAzimuth;
 
 uniform float uBearing;
@@ -147,54 +194,8 @@ uniform float uFieldOfView;
 
 uniform float uGroundAlbedo;
 uniform vec3 uAirglow;
-uniform float uTurbidity;
 
 out vec4 fragColor;
-
-float rayleighPhase(float cosTheta) {
-  return (3.0 / (16.0 * PI)) * (1.0 + cosTheta * cosTheta);
-}
-
-float miePhase(float cosTheta, float g) {
-  float g2 = g * g;
-  float numerator = 3.0 * (1.0 - g2) * (1.0 + cosTheta * cosTheta);
-  float denominator = 8.0 * PI * (2.0 + g2) * pow(1.0 + g2 - 2.0 * g * cosTheta, 1.5);
-  return numerator / denominator;
-}
-
-// Look the table up and apply the phase functions, for one direction.
-vec3 skyRadiance(float elevation, float fromSun) {
-  // The two elevation axes are sampled at texel centres, so the encoded value
-  // is already the right coordinate. The azimuth axis stores its endpoints
-  // exactly instead, so it needs the half-texel shift spelled out.
-  vec3 uvw = vec3(
-    encodeElevation(uSunAltitude, SUN_MIN, SUN_MAX),
-    encodeElevation(elevation, VIEW_MIN, VIEW_MAX),
-    ((fromSun / 180.0) * (LUT_AZIMUTH - 1.0) + 0.5) / LUT_AZIMUTH
-  );
-
-  vec4 entry = texture(uSky, uvw);
-
-  // The angle between the view direction and the sun, which both phase
-  // functions turn on. Constant along a view ray, which is exactly why it
-  // could be taken out of the integral and left until now.
-  float cosTheta =
-    sin(elevation * RADIANS) * sin(uSunAltitude * RADIANS) +
-    cos(elevation * RADIANS) * cos(uSunAltitude * RADIANS) * cos(fromSun * RADIANS);
-
-  // Haze is the Mie term, and the table keeps it in its own channel - which
-  // it does because the phase functions had to be applied separately anyway.
-  // So turbidity costs one multiply here, where changing it in the model
-  // would mean rebuilding the table and most of a second of waiting.
-  //
-  // This scales the light haze scatters *in*. It does not scale what haze
-  // takes *out* along the view ray, which is baked; the sun's own disc does
-  // get the extinction, in transmittanceFor(). At ordinary turbidities the
-  // difference is small, and it is the in-scattering that makes a hazy sky
-  // look hazy.
-  return entry.rgb * rayleighPhase(cosTheta) +
-         vec3(entry.a) * uTurbidity * miePhase(cosTheta, MIE_G);
-}
 
 void main() {
   // gl_FragCoord is in device pixels with the origin bottom-left. Flip y so
@@ -867,8 +868,10 @@ void main() {
  */
 export const SKYLINE_FRAG = /* glsl */ `#version 300 es
 precision highp float;
+precision highp sampler3D;
 
 ${VIEW}
+${SKY_LOOKUP}
 
 uniform vec2 uResolution;
 uniform vec4 uCrop;
@@ -888,7 +891,10 @@ uniform float uSunAzimuth;
 uniform vec3 uHazeToSun;
 uniform vec3 uHazeAway;
 uniform vec3 uSunColour;
-uniform float uSunAltitude;
+
+uniform float uMoonAltitude;
+uniform float uMoonAzimuth;
+uniform vec3 uMoonColour;
 
 out vec4 outColour;
 
@@ -897,6 +903,12 @@ float hash11(float p) {
   p *= p + 33.33;
   p *= p + p;
   return fract(p);
+}
+
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
 }
 
 float noise1(float x) {
@@ -982,16 +994,32 @@ float edgeAt(float i, float slots, float seed) {
   return i + (hash11(mod(i, slots) * 5.13 + seed * 3.7) - 0.5) * 0.7;
 }
 
+// Perspective height drop away from the building's front vertical corner.
+// Turning a building puts that corner closest to the camera, so roofs and
+// floor lines slope gently downward toward the outer side edges rather than
+// staying strictly horizontal like 2D cutouts.
+float faceDrop(float ut, float yaw, float sideFrac, float isRound, float H) {
+  if (isRound > 0.5 || sideFrac <= 0.0) return 0.0;
+  bool left = yaw > 0.0;
+  float corner = left ? sideFrac : 1.0 - sideFrac;
+  bool inSide = left ? ut < sideFrac : ut > 1.0 - sideFrac;
+  float dist = inSide
+    ? abs(ut - corner) / max(sideFrac, 0.05)
+    : abs(ut - corner) / max(1.0 - sideFrac, 0.05);
+  return clamp(dist, 0.0, 1.0) * (inSide ? 0.045 : 0.022) * (abs(yaw) / 45.0) * H;
+}
+
 struct Building {
   float cover;     // how much of this pixel the building covers, 0 to 1
   float body;      // how much of it is the windowed body rather than a spire
   float top;       // the very top, spire included, in degrees
   float height;    // the tower's height, degrees
+  float elev;      // perspective-adjusted elevation on this face
   float floorDeg;  // one storey, degrees
   float id;
   float u;         // 0 to 1 across the whole building
   float pxU;       // a pixel, in the building's width
-  float ut;       // 0 to 1 across the tier this pixel is in
+  float ut;        // 0 to 1 across the tier this pixel is in
   float pxUt;      // a pixel, in the tier's width
   float tone;      // this building's own brightness
   float tall;
@@ -1021,18 +1049,18 @@ Building cityBuilding(
 
   float width = e1 - e0;
   float joined = hash11(id * 3.17 + seed * 5.9);
-  float gap = joined < crowd ? 0.0 : (0.06 + 0.3 * hash11(id * 8.3 + seed * 2.1)) * width;
+  float gap = joined < crowd ? 0.0 : (0.06 + 0.34 * hash11(id * 8.3 + seed * 2.1)) * width;
   float used = width - gap;
   float u = (x - e0 - 0.5 * gap) / used;
   float pxU = pxAzTurns * slots / used;
 
   float azf = fract(az);
-  float core = smoothstep(0.36, 0.7, pnoise(azf * 6.0, 6.0, seed + district));
+  float core = smoothstep(0.34, 0.72, pnoise(azf * 6.0, 6.0, seed + district));
   float mid = pnoise(azf * 17.0, 17.0, seed + district * 2.0);
   float r1 = hash11(id * 7.31 + seed * 11.3);
-  float tall = step(0.72, hash11(id * 13.9 + seed * 2.7)) * smoothstep(0.2, 0.55, core);
-  float nominal = (mix(0.05, 0.24, mid) + 0.3 * core) * (0.3 + 1.3 * pow(r1, 1.7))
-                + tall * towers * (0.4 + 0.9 * hash11(id * 19.3 + seed * 1.7));
+  float tall = step(0.7, hash11(id * 13.9 + seed * 2.7)) * smoothstep(0.2, 0.55, core) * smoothstep(0.32, 0.78, used);
+  float nominal = (mix(0.05, 0.24, mid) + 0.32 * core) * (0.3 + 1.3 * pow(r1, 1.7))
+                + tall * towers * (0.42 + 0.85 * hash11(id * 19.3 + seed * 1.7));
   float H = nominal * scale * uHeight;
 
   float rA = hash11(id * 17.1 + seed * 4.3);
@@ -1045,11 +1073,23 @@ Building cityBuilding(
 
   float big = step(0.28, nominal);
 
+  // Streets in a district run the same way, so its buildings are turned the
+  // same way; a few are not.
+  float grid = (pnoise(azf * 5.0, 5.0, seed + 9.0) - 0.5) * 70.0;
+  float yaw = hash11(id * 3.7 + seed * 21.0) < 0.15
+    ? (hash11(id * 9.9 + seed) - 0.5) * 80.0
+    : grid + (rD - 0.5) * 10.0;
+  yaw = clamp(yaw, -44.0, 44.0);
+  float sn = abs(sin(yaw * DEG));
+  float fs = sn / (abs(cos(yaw * DEG)) + sn);
+  float sideFrac = fs < 0.07 ? 0.0 : fs;
+
   // A podium the width of the plot, with a narrower tower standing on it.
   float podium = step(0.5, rB) * big * (0.14 + 0.2 * rC);
-  float tw = podium > 0.0 ? 0.42 + 0.4 * rD : 1.0;
+  float tw = podium > 0.0 ? 0.44 + 0.38 * rD : 1.0;
   float c = 0.5 + (rE - 0.5) * (1.0 - tw) * 0.9;
   float hwBase = 0.5 * tw;
+  float roundTower = (tw > 0.6 && rA >= 0.62 && hash11(id * 6.7 + seed * 17.0) < 0.14) ? 1.0 : 0.0;
 
   // Setbacks: the tower steps in as it climbs, and the steps are not centred.
   float steps = big > 0.5 ? (rA < 0.35 ? 2.0 : rA < 0.62 ? 1.0 : 0.0) : (rA < 0.12 ? 1.0 : 0.0);
@@ -1074,62 +1114,90 @@ Building cityBuilding(
     cT = cB + (rC - 0.5) * (hwB - hwT) * 1.6;
   }
 
-  // The roof of the top tier.
+  // Perspective height drop for each tier so rooflines and window rows pitch
+  // gently away from the vertical front corner.
+  float dropPod = faceDrop(u, yaw, sideFrac, 0.0, H);
+  float dropA = faceDrop((u - (c - hwA)) / (2.0 * hwA), yaw, sideFrac, roundTower, H);
+  float dropB = faceDrop((u - (cB - hwB)) / (2.0 * hwB), yaw, sideFrac, roundTower, H);
   float uTt = (u - (cT - hwT)) / (2.0 * hwT);
+  float dropT = faceDrop(uTt, yaw, sideFrac, roundTower, H);
+
+  // The roof of the top tier: penthouse, twin HVAC units, water tank, wedge,
+  // gable, dome, or proportional spire.
   float uTf = rE < 0.5 ? uTt : 1.0 - uTt;
   float ridge = clamp(2.0 * uTt - 1.0, -1.0, 1.0);
   float lift = 0.0;
   float plant = 0.0;
+  float twinHvac = 0.0;
+  float tank = 0.0;
   float spire = 0.0;
-  if (rK < 0.3) {
-    plant = 1.0;
-  } else if (rK < 0.44) {
-    lift = -0.12 * H * clamp(uTf, 0.0, 1.0);
-  } else if (rK < 0.56) {
-    lift = (big > 0.5 ? 0.13 : 0.22) * H * (1.0 - abs(ridge));
-  } else if (rK < 0.64) {
-    lift = 0.09 * H * sqrt(max(0.0, 1.0 - ridge * ridge));
-  } else if (rK < 0.86 && nominal > 0.3) {
+  if (rK < 0.34) {
+    if (rD < 0.52) plant = 1.0;
+    else if (rD < 0.82 || big > 0.5) twinHvac = 1.0;
+    else tank = 1.0;
+  } else if (rK < 0.46) {
+    lift = -0.10 * H * clamp(uTf, 0.0, 1.0);
+  } else if (rK < 0.58) {
+    lift = (big > 0.5 ? 0.11 : 0.18) * H * (1.0 - abs(ridge));
+  } else if (rK < 0.66) {
+    lift = 0.08 * H * sqrt(max(0.0, 1.0 - ridge * ridge));
+  } else if (rK < 0.86 && nominal > 0.32) {
     spire = 1.0;
   }
   float mast = step(0.84, rF) * big;
 
-  float spireTop = hT + 0.38 * H;
-  float mastTop = hT + 0.62 * H;
+  float spireTop = hT + (0.16 + 0.12 * rC) * H;
+  float mastTop = hT + (0.24 + 0.16 * rB) * H;
   float mastU = cT + 0.3 * hwT;
 
   float cPod = podium > 0.0
-    ? boxCover(u, 0.0, 1.0, pxU) * boxCover(elevation, -1000.0, podium * H, pxE) : 0.0;
+    ? boxCover(u, 0.0, 1.0, pxU) * boxCover(elevation + dropPod, -1000.0, podium * H, pxE) : 0.0;
   float cA = hA > 0.0
-    ? boxCover(u, c - hwA, c + hwA, pxU) * boxCover(elevation, -1000.0, hA, pxE) : 0.0;
+    ? boxCover(u, c - hwA, c + hwA, pxU) * boxCover(elevation + dropA, -1000.0, hA, pxE) : 0.0;
   float cBt = hB > 0.0
-    ? boxCover(u, cB - hwB, cB + hwB, pxU) * boxCover(elevation, -1000.0, hB, pxE) : 0.0;
+    ? boxCover(u, cB - hwB, cB + hwB, pxU) * boxCover(elevation + dropB, -1000.0, hB, pxE) : 0.0;
   float insideT = boxCover(u, cT - hwT, cT + hwT, pxU);
-  float cTop = insideT * clamp((hT + lift - elevation) / pxE + 0.5, 0.0, 1.0);
-  float cPlant = plant * boxCover(uTt, 0.28, 0.62, pxU / (2.0 * hwT))
-               * boxCover(elevation, -1000.0, hT + 0.055 * H, pxE);
+  float cTop = insideT * clamp((hT + lift - (elevation + dropT)) / pxE + 0.5, 0.0, 1.0);
+
+  float pxUT = pxU / (2.0 * hwT);
+  float cPlant = plant * boxCover(uTt, 0.28, 0.64, pxUT)
+               * boxCover(elevation + dropT, -1000.0, hT + 0.055 * H, pxE);
+  float cHvac = twinHvac
+              * max(boxCover(uTt, 0.18, 0.34, pxUT), boxCover(uTt, 0.58, 0.74, pxUT))
+              * boxCover(elevation + dropT, -1000.0, hT + 0.036 * H, pxE);
+  float cTank = tank * boxCover(uTt, 0.60, 0.74, pxUT)
+              * boxCover(elevation + dropT, hT + 0.014 * H, hT + 0.068 * H, pxE);
+  float cTankLegs = tank
+                  * max(boxCover(uTt, 0.61, 0.635, pxUT), boxCover(uTt, 0.705, 0.73, pxUT))
+                  * boxCover(elevation + dropT, hT - 0.005 * H, hT + 0.02 * H, pxE);
+  float cRoof = max(cPlant, max(cHvac, max(cTank, cTankLegs)));
+
   float cSpire = spire * boxCover(u, cT - 0.022, cT + 0.022, pxU)
                * boxCover(elevation, -1000.0, spireTop, pxE);
   float cMast = mast * boxCover(u, mastU - 0.012, mastU + 0.012, pxU)
               * boxCover(elevation, -1000.0, mastTop, pxE);
 
-  float body = max(max(cPod, cA), max(cBt, max(cTop, cPlant)));
+  float body = max(max(cPod, cA), max(cBt, max(cTop, cRoof)));
   b.body = body;
   b.cover = max(body, max(cSpire, cMast));
 
   // Which tier this pixel is in decides the width its faces are measured across.
   float ctr = 0.5;
   float hw = 0.5;
-  if (cTop > 0.5 || cPlant > 0.5) { ctr = cT; hw = hwT; }
-  else if (cBt > 0.5) { ctr = cB; hw = hwB; }
-  else if (cA > 0.5) { ctr = c; hw = hwA; }
-  else if (cPod <= 0.5) { ctr = cT; hw = hwT; }
+  float drop = dropT;
+  if (cTop > 0.5 || cRoof > 0.5) { ctr = cT; hw = hwT; drop = dropT; }
+  else if (cBt > 0.5) { ctr = cB; hw = hwB; drop = dropB; }
+  else if (cA > 0.5) { ctr = c; hw = hwA; drop = dropA; }
+  else if (cPod > 0.5) { ctr = 0.5; hw = 0.5; drop = dropPod; }
+  else { ctr = cT; hw = hwT; drop = dropT; }
+
   b.u = u;
   b.pxU = pxU;
-  b.ut =(u - (ctr - hw)) / (2.0 * hw);
+  b.ut = (u - (ctr - hw)) / (2.0 * hw);
   b.pxUt = pxU / (2.0 * hw);
+  b.elev = elevation + drop;
 
-  b.top = max(hT + max(lift, 0.0) + plant * 0.055 * H, max(spire * spireTop, mast * mastTop));
+  b.top = max(hT + max(lift, 0.0) + max(plant, tank) * 0.06 * H, max(spire * spireTop, mast * mastTop));
   b.height = H;
   b.floorDeg = scale * uHeight / (28.0 + 18.0 * hash11(id * 13.1 + seed));
   b.id = id;
@@ -1141,24 +1209,14 @@ Building cityBuilding(
     ? (m < 0.55 ? 0.0 : m < 0.85 ? 1.0 : 3.0)
     : (m < 0.2 ? 0.0 : m < 0.6 ? 1.0 : m < 0.9 ? 2.0 : 3.0);
 
-  // Streets in a district run the same way, so its buildings are turned the
-  // same way; a few are not.
-  float grid = (pnoise(azf * 5.0, 5.0, seed + 9.0) - 0.5) * 70.0;
-  float yaw = hash11(id * 3.7 + seed * 21.0) < 0.15
-    ? (hash11(id * 9.9 + seed) - 0.5) * 80.0
-    : grid + (rD - 0.5) * 10.0;
-  yaw = clamp(yaw, -44.0, 44.0);
-  float sn = abs(sin(yaw * DEG));
-  float fs = sn / (abs(cos(yaw * DEG)) + sn);
   b.yaw = yaw;
-  b.sideFrac = fs < 0.07 ? 0.0 : fs;
-
-  b.round = (tw > 0.6 && steps < 0.5 && hash11(id * 6.7 + seed * 17.0) < 0.12) ? 1.0 : 0.0;
+  b.sideFrac = sideFrac;
+  b.round = roundTower;
   b.cols = max(2.0, floor((4.0 + 7.0 * hash11(id * 29.0 + seed * 3.0)) * 2.0 * hw * used + 0.5));
 
   b.beacon = (spire > 0.5 || mast > 0.5) && tall > 0.5 ? 1.0 : 0.0;
   b.beaconU = mast > 0.5 ? mastU : cT;
-  b.flood = (tall > 0.5 && hash11(id * 11.9 + seed * 7.0) < 0.4) ? 1.0 : 0.0;
+  b.flood = (tall > 0.5 && hash11(id * 11.9 + seed * 7.0) < 0.45) ? 1.0 : 0.0;
   if (b.beacon > 0.5) b.top = max(b.top, mast > 0.5 ? mastTop : spireTop);
   return b;
 }
@@ -1166,12 +1224,13 @@ Building cityBuilding(
 // What a building looks like in the sky's light and its own: the facade of one
 // face, its windows and its floors, then the air in front of it.
 vec3 cityShade(Building b, float layer, float elevation, float azimuth, float lights,
-               float seed, float pxE, float haze) {
+               float seed, float pxE, float haze, bool isReflection) {
   // Which face this pixel is on, and which way that face points.
   float yawDeg = b.yaw;
   float uf = b.ut;
   float faceW = 1.0;
   float pxUf = b.pxUt;
+  float cornerDist = 1.0;
   if (b.round > 0.5) {
     float a = clamp(2.0 * b.ut - 1.0, -0.98, 0.98);
     yawDeg = asin(a) / DEG;
@@ -1181,6 +1240,8 @@ vec3 cityShade(Building b, float layer, float elevation, float azimuth, float li
     float s = b.sideFrac;
     bool left = b.yaw > 0.0;
     bool inSide = left ? b.ut < s : b.ut > 1.0 - s;
+    float corner = left ? s : 1.0 - s;
+    cornerDist = abs(b.ut - corner);
     if (inSide) {
       faceW = s;
       yawDeg = b.yaw + (left ? -90.0 : 90.0);
@@ -1192,44 +1253,68 @@ vec3 cityShade(Building b, float layer, float elevation, float azimuth, float li
     pxUf = b.pxUt / faceW;
   }
 
-  // The light on it: the sky from every side, and the sun if the face is turned
-  // towards it. The face points at the sun when the sun is behind the viewer.
+  // The light on it: the sky from every side, the sun if the face is turned
+  // towards it, and faint moonlight on clear nights.
   float facing = -cos((uSunAzimuth - azimuth - yawDeg) * DEG);
   float sunOn = max(facing, 0.0) * max(cos(uSunAltitude * DEG), 0.0)
               * smoothstep(-2.0, 2.0, uSunAltitude);
-  vec3 incoming = uAmbient * 0.85 + uSunColour * (0.13 * sunOn);
+  float moonFacing = -cos((uMoonAzimuth - azimuth - yawDeg) * DEG);
+  vec3 moonWall = uMoonColour * (0.45 + 1.1 * max(moonFacing, 0.0)) * smoothstep(-1.0, 4.0, uMoonAltitude);
+  vec3 incoming = uAmbient * 0.85 + uSunColour * (0.14 * sunOn) + moonWall;
 
   float fromSun = abs(wrap180(azimuth - uSunAzimuth)) / 180.0;
   float glowNear = smoothstep(0.35, 0.0, fromSun);
   vec3 air = 0.6 * mix(uHazeAway, uHazeToSun, glowNear * glowNear);
-  float up = clamp(elevation / max(b.top, 1e-4), 0.0, 1.0);
+  float el = b.elev;
+  float up = clamp(el / max(b.top, 1e-4), 0.0, 1.0);
 
-  // What glass shows: the sky near the horizon, a little darker higher up.
-  vec3 reflected = air * mix(1.05, 0.7, up);
+  // Corner, alley, and cornice ambient occlusion so adjacent volumes separate.
+  float edgeAO = mix(0.74, 1.0, smoothstep(0.0, 0.11, min(uf, 1.0 - uf)));
+  float creaseAO = b.sideFrac > 0.0 ? mix(0.8, 1.0, smoothstep(0.0, 0.08, cornerDist)) : 1.0;
+  float baseAO = mix(0.75, 1.0, smoothstep(0.0, b.floorDeg * 2.0, elevation));
+  float ao = edgeAO * creaseAO * baseAO;
 
   // The window grid: columns across the face, storeys up the building.
   float cols = max(1.0, floor(b.cols * faceW + 0.5));
-  vec2 grid = vec2(uf * cols, elevation / b.floorDeg);
+  bool isLobby = elevation >= 0.0 && elevation < b.floorDeg * 2.1 && b.height > b.floorDeg * 4.0;
+  float floorY = isLobby ? elevation / (b.floorDeg * 2.1) : el / b.floorDeg;
+  vec2 grid = vec2(uf * cols, floorY);
   vec2 index = floor(grid);
   vec2 cell = fract(grid);
-  vec2 pix = clamp(vec2(pxUf * cols, pxE / b.floorDeg), vec2(0.0), vec2(0.5));
+  vec2 pix = clamp(vec2(pxUf * cols, pxE / (isLobby ? b.floorDeg * 2.1 : b.floorDeg)), vec2(0.0), vec2(0.5));
 
-  // The window, as a share of its cell, by material.
+  // Mechanical floor every ~11-17 stories on tall towers, plus parapet top trim.
+  float mechPeriod = 11.0 + floor(hash11(b.id * 23.0 + seed) * 7.0);
+  bool isMech = !isLobby && b.tall > 0.5 && index.y >= 4.0 && mod(index.y, mechPeriod) < 1.0
+              && el < b.height - b.floorDeg * 2.5;
+  bool isParapet = el > b.height - b.floorDeg * 0.65 && el <= b.height + b.floorDeg * 0.4;
+
+  // The window, as a share of its cell, by material (lobbies are tall glass).
   vec2 wx = vec2(0.22, 0.78);
   vec2 wy = vec2(0.2, 0.78);
-  if (b.material < 0.5) { wx = vec2(0.03, 0.97); wy = vec2(0.14, 0.8); }
-  else if (b.material > 2.5) { wx = vec2(0.06, 0.94); wy = vec2(0.1, 0.84); }
-  float inWin = boxCover(cell.x, wx.x, wx.y, pix.x) * boxCover(cell.y, wy.x, wy.y, pix.y);
-  float average = (wx.y - wx.x) * (wy.y - wy.x);
+  if (isLobby) { wx = vec2(0.08, 0.92); wy = vec2(0.06, 0.88); }
+  else if (b.material < 0.5) { wx = vec2(0.04, 0.96); wy = vec2(0.15, 0.82); }
+  else if (b.material > 2.5) { wx = vec2(0.06, 0.94); wy = vec2(0.12, 0.85); }
+
+  float inWin = (isMech || isParapet)
+    ? 0.0
+    : boxCover(cell.x, wx.x, wx.y, pix.x) * boxCover(cell.y, wy.x, wy.y, pix.y);
+  float average = (isMech || isParapet) ? 0.0 : (wx.y - wx.x) * (wy.y - wy.x);
   float resolved = 1.0 - smoothstep(0.35, 0.9, max(pix.x, pix.y));
   float win = mix(average, inWin, resolved);
 
-  // Each window is a little different: blinds, a light behind it, the sky.
+  // Each window is a little different: blinds, a light behind it, slight pane tilt.
   float vary = hash11(b.id * 101.0 + index.x * 17.0 + index.y * 3.7 + seed * 29.0);
   float lum = mix(1.0, 0.82 + 0.4 * vary, resolved);
-  // A band of storeys a little darker or lighter than the rest.
   float band = hash11(b.id * 7.0 + floor(index.y / 7.0) * 13.0 + seed);
   lum *= mix(1.0, 0.9 + 0.2 * band, 0.8);
+
+  // Glass reflects the sky gradient with per-pane tilt shimmer (computed from
+  // the horizon air and sky ambient so the 4-layer loop needs no 3D texture fetch).
+  float paneJitAz = mix(0.0, (hash11(b.id * 53.0 + index.x * 13.0 + index.y * 7.1 + seed) - 0.5) * 6.0, resolved);
+  float paneJitEl = mix(0.0, (hash11(b.id * 89.0 + index.x * 19.0 + index.y * 11.3 + seed) - 0.5) * 0.35, resolved);
+  vec3 skyGrad = mix(air * 1.15, uAmbient * 1.25 + air * 0.35, clamp(up + paneJitEl, 0.0, 1.0));
+  vec3 reflected = skyGrad * mix(1.05, 0.72, up);
 
   vec3 albedo;
   vec3 windowRad;
@@ -1239,37 +1324,38 @@ vec3 cityShade(Building b, float layer, float elevation, float azimuth, float li
               : t < 0.6 ? vec3(0.5, 0.8, 0.74)
               : t < 0.85 ? vec3(0.7, 0.72, 0.74)
               : vec3(0.85, 0.7, 0.52);
-    albedo = 0.09 * tint;
-    windowRad = reflected * tint * 0.3 * lum + albedo * incoming * 0.5;
+    albedo = 0.085 * tint;
+    windowRad = reflected * tint * 0.34 * lum + albedo * incoming * 0.45;
 
     // The sun in the glass: a face turned to throw it back at the viewer
     // flashes, and only when the sun is as low as the part of the face being
     // looked at, which is why it is a sunrise and sunset thing.
-    float away = wrap180(uSunAzimuth - (azimuth + 180.0 + 2.0 * yawDeg));
+    float away = wrap180(uSunAzimuth - (azimuth + 180.0 + 2.0 * yawDeg + paneJitAz * 0.5));
     float glint = exp(-away * away / 40.0) * exp(-pow((uSunAltitude - elevation) / 7.0, 2.0));
-    windowRad += uSunColour * 0.22 * glint * smoothstep(-1.0, 2.0, uSunAltitude);
+    windowRad += uSunColour * 0.24 * glint * smoothstep(-1.0, 2.0, uSunAltitude);
   } else if (b.material < 1.5) {
     float t = hash11(b.id * 61.0 + seed);
     albedo = (t < 0.5 ? vec3(0.36, 0.34, 0.31) : vec3(0.3, 0.31, 0.33)) * b.tone;
-    windowRad = reflected * 0.12 * lum + albedo * incoming * 0.1;
+    windowRad = reflected * 0.14 * lum + albedo * incoming * 0.1;
   } else if (b.material < 2.5) {
     albedo = vec3(0.2, 0.125, 0.1) * b.tone;
-    windowRad = reflected * 0.1 * lum + albedo * incoming * 0.1;
+    windowRad = reflected * 0.11 * lum + albedo * incoming * 0.1;
   } else {
     albedo = vec3(0.035, 0.04, 0.05);
-    windowRad = reflected * 0.2 * lum + albedo * incoming * 0.3;
+    windowRad = reflected * 0.24 * lum + albedo * incoming * 0.28;
   }
-  vec3 wall = albedo * incoming * mix(0.9, 1.1, up);
-  vec3 body = mix(wall, windowRad, win);
+
+  vec3 wallTint = isMech ? vec3(0.58) : isParapet ? vec3(0.72) : vec3(1.0);
+  vec3 wall = albedo * wallTint * incoming * mix(0.88, 1.12, up) * ao;
+  vec3 body = mix(wall, windowRad * mix(0.85, 1.0, ao), win);
+
+  // Subtle sun-grazing silhouette rim so backlit towers separate at sunrise/sunset.
+  float rimSide = smoothstep(0.12, 0.0, min(b.ut, 1.0 - b.ut));
+  float sunGrazing = smoothstep(-2.0, 3.0, uSunAltitude) * (1.0 - sunOn) * glowNear;
+  body += uSunColour * 0.045 * rimSide * sunGrazing * (1.0 - haze);
 
   // Air in front of the farther rows, thicker at the foot.
   body = mix(body, air, haze * mix(1.0, 0.6, up));
-
-  // Below the horizon is the street, in shadow: the facade sinks into the dark
-  // the rows stand on, which keeps the eye on the skyline and not on the
-  // bottom edge of the picture.
-  float sunk = smoothstep(0.0, -0.32 * uHeight, elevation);
-  body = mix(body, uAmbient * 0.06, sunk);
 
   // Lights shine through the haze rather than being dulled by it.
   vec3 lit = vec3(0.0);
@@ -1278,7 +1364,7 @@ vec3 cityShade(Building b, float layer, float elevation, float azimuth, float li
     float busy = character < 0.06 ? 0.0 : mix(0.2, 1.0, hash11(b.id * 29.0 + seed * 3.0));
     float floorKey = hash11(b.id * 131.0 + index.y * 7.9 + seed * 17.0);
     float key = mix(vary, floorKey, 0.6);
-    float on = step(key, lights * busy * 0.5);
+    float on = (isMech || isParapet) ? 0.0 : isLobby ? step(vary, lights * 0.72) : step(key, lights * busy * 0.5);
 
     float tone = hash11(b.id * 41.0 + index.x * 11.3 + index.y * 5.7 + seed * 31.0);
     float level = mix(0.45, 1.0, hash11(index.x * 3.3 + index.y * 9.1 + b.id * 67.0));
@@ -1286,28 +1372,27 @@ vec3 cityShade(Building b, float layer, float elevation, float azimuth, float li
     vec3 office = vec3(1.75e-4, 1.6e-4, 1.2e-4);
     vec3 cool = vec3(1.3e-4, 1.5e-4, 1.8e-4);
     vec3 screen = vec3(0.7e-4, 1.0e-4, 2.1e-4);
-    vec3 colour = tone < 0.55 ? lamp : tone < 0.8 ? office : tone < 0.95 ? cool : screen;
+    vec3 colour = isLobby ? lamp * 0.9 : (tone < 0.55 ? lamp : tone < 0.8 ? office : tone < 0.95 ? cool : screen);
 
-    // A rounded room with a soft glow past its edge.
+    // A rounded room with a soft glow past its edge (stretched vertically in
+    // water reflections to read as shimmering vertical streaks).
     vec2 outside = max(abs(cell - 0.5) - vec2(0.3), 0.0);
     float room = max(
       1.0 - smoothstep(0.0, 1.0, length(outside / max(pix, vec2(1e-3)))),
-      0.22 * exp(-dot(outside, outside) * 60.0)
+      0.24 * exp(-dot(outside, outside) * (isReflection ? 22.0 : 60.0))
     );
-    float avg = lights * busy * 0.2;
+    float avg = (isMech || isParapet) ? 0.0 : lights * busy * 0.2;
     float shown = mix(avg, on * room, resolved);
     lit = colour * level * shown * lights;
 
-    // The street's lamps light the foot of it, and a few towers are floodlit
-    // at the top, which is where a skyline gets its crown.
-    float foot = exp(-max(elevation, 0.0) / max(b.floorDeg * 6.0, 1e-4));
-    lit += vec3(1.0, 0.62, 0.32) * 4.0e-6 * foot * lights * (1.0 - haze);
-    float crown = smoothstep(b.top - b.height * 0.22, b.top, elevation);
-    lit += b.flood * vec3(1.0, 0.9, 0.7) * 5.0e-5 * crown * lights * (1.0 - haze);
+    // Street-canyon sodium warmth rising up the lower stories, and floodlit crowns.
+    float foot = exp(-max(elevation, 0.0) / max(b.floorDeg * 7.5, 1e-4));
+    lit += vec3(1.0, 0.62, 0.32) * 5.2e-6 * foot * lights * (1.0 - haze);
+    float crown = smoothstep(b.top - b.height * 0.24, b.top, elevation);
+    lit += b.flood * vec3(1.0, 0.88, 0.68) * 5.5e-5 * crown * lights * (1.0 - haze);
 
     lit *= b.body > 0.0 ? 1.0 : 0.0;
-    lit *= 1.0 - sunk;
-    lit *= layer < 0.5 ? 0.35 : layer < 1.5 ? 0.5 : layer < 2.5 ? 0.6 : 1.0;
+    lit *= layer < 0.5 ? 0.35 : layer < 1.5 ? 0.5 : layer < 2.5 ? 0.65 : 1.0;
   }
   return body + lit;
 }
@@ -1318,6 +1403,75 @@ vec3 cityBeacon(Building b, float elevation, float pxE, float lights) {
   float dx = (b.u - b.beaconU) / max(b.pxU, 1e-6);
   float dy = (elevation - b.top) / pxE;
   return vec3(2.6e-4, 0.2e-4, 0.12e-4) * exp(-(dx * dx + dy * dy) / 1.5) * min(lights * 2.0, 1.0);
+}
+
+// Evaluate the multi-row city silhouette at a given azimuth and positive elevation.
+// Only called from one site in main() so drivers do not inline the loop twice.
+vec4 evalCity(float az, float elevation, float azimuth, float pxAzTurns, float pxElev,
+              float lights, bool isReflection) {
+  vec3 colour = vec3(0.0);
+  float opacity = 0.0;
+
+  for (int layer = 0; layer < 4; layer++) {
+    if (isReflection && (layer == 0 || layer == 2)) continue;
+    float l = float(layer);
+    float slots = layer == 0 ? 155.0 : layer == 1 ? 105.0 : layer == 2 ? 190.0 : 72.0;
+    float scale = layer == 0 ? 1.05 : layer == 1 ? 0.78 : layer == 2 ? 0.34 : 1.15;
+    float towers = layer == 2 ? 0.15 : layer == 3 ? 0.65 : 1.0;
+    float haze = layer == 0 ? 0.52 : layer == 1 ? 0.26 : layer == 2 ? 0.12 : 0.0;
+    float crowd = layer == 0 ? 0.32 : layer == 1 ? 0.45 : layer == 2 ? 0.65 : 0.56;
+    float seed = uSeed + l * 41.0;
+
+    Building b = cityBuilding(az, elevation, seed, slots, scale, 3.0 + l * 0.8, crowd, towers, pxAzTurns, pxElev);
+    b.cover *= boxCover(elevation, 0.0, 1000.0, pxElev);
+
+    if (b.cover > 0.0) {
+      vec3 shaded = cityShade(b, l, elevation, azimuth, lights, seed, pxElev, haze, isReflection);
+      colour = colour * (1.0 - b.cover) + shaded * b.cover;
+      opacity = 1.0 - (1.0 - opacity) * (1.0 - b.cover);
+    }
+
+    if (layer > 0) colour += cityBeacon(b, elevation, pxElev, lights) * (isReflection ? 0.45 : 1.0);
+  }
+
+  return vec4(colour, opacity);
+}
+
+// Analytic gradient of 2D value noise, for single-pass water normals.
+vec2 noise2Grad(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = p - i;
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  vec2 du = 6.0 * f * (1.0 - f);
+  float a = hash12(i);
+  float b = hash12(i + vec2(1.0, 0.0));
+  float c = hash12(i + vec2(0.0, 1.0));
+  float d = hash12(i + vec2(1.0, 1.0));
+  float k1 = b - a;
+  float k2 = c - a;
+  float k4 = a - b - c + d;
+  return du * vec2(k1 + k4 * u.y, k2 + k4 * u.x);
+}
+
+// Rippled wave slope on a planar water surface, built from isotropic periodic
+// world coordinates (cos/sin azimuth) so ripples foreshorten naturally at any
+// compass bearing and never show radial spokes or a north seam.
+vec2 waterWave(vec2 wPos, float dist) {
+  float atten = min(0.85, 0.4 + 1.5 / (1.0 + dist * 0.02));
+  vec2 g1 = noise2Grad(wPos * 8.5) * 0.95;
+  vec2 g2 = noise2Grad(wPos * 21.0 + vec2(7.3, 2.1)) * 0.7;
+  return (0.6 * g1 + 0.4 * g2) * atten;
+}
+
+// Specular sun/moon glitter path across rippled water facets.
+vec3 waterGlint(vec3 reflDir, float bodyAlt, float bodyAz, vec3 bodyColour, float spread) {
+  if (bodyAlt < -1.5) return vec3(0.0);
+  float cb = cos(bodyAlt * RADIANS);
+  vec3 toBody = vec3(cb * sin(bodyAz * RADIANS), sin(bodyAlt * RADIANS), cb * cos(bodyAz * RADIANS));
+  float d = max(dot(reflDir, toBody), 0.0);
+  float tight = pow(d, spread);
+  float broad = pow(d, spread * 0.14) * 0.12;
+  return bodyColour * (tight * 0.45 + broad) * smoothstep(-1.5, 2.0, bodyAlt);
 }
 
 void main() {
@@ -1343,41 +1497,72 @@ void main() {
       return;
     }
 
-    // Far to near, each laid over the last. Below the horizon is the dark mass
-    // the rows stand on, so the gaps between the near buildings are not a taller
-    // row of buildings behind them, which read as a barcode.
-    float ground = boxCover(elevation, -1000.0, 0.0, pxElev);
-    vec3 colour = uAmbient * 0.06 * ground;
-    float opacity = ground;
+    float shoreElev = -0.22 * clamp(uHeight / 8.0, 0.4, 1.35);
+    bool isWater = elevation < shoreElev;
 
-    for (int layer = 0; layer < 4; layer++) {
-      float l = float(layer);
-      float slots = layer == 0 ? 170.0 : layer == 1 ? 118.0 : layer == 2 ? 280.0 : 64.0;
-      float scale = layer == 0 ? 0.95 : layer == 1 ? 0.62 : layer == 2 ? 0.2 : 1.7;
-      float towers = layer == 2 ? 0.0 : layer == 3 ? 0.55 : 1.0;
-      float haze = layer == 0 ? 0.5 : layer == 1 ? 0.24 : layer == 2 ? 0.1 : 0.0;
-      float crowd = layer == 0 ? 0.35 : layer == 1 ? 0.5 : layer == 2 ? 0.8 : 0.85;
-      float seed = uSeed + l * 41.0;
+    float waterY = max(-(elevation - shoreElev), 0.015);
+    float sampleAz = az;
+    float sampleElev = elevation;
+    float sampleAzimuth = azimuth;
+    float samplePxElev = pxElev;
+    vec3 reflSky = vec3(0.0);
 
-      Building b = cityBuilding(az, elevation, seed, slots, scale, 3.0 + l * 0.8, crowd, towers, pxAzTurns, pxElev);
+    if (isWater) {
+      float dist = 1.0 / max(waterY * RADIANS, 0.0025);
+      float azRad = azimuth * RADIANS;
+      vec2 dirXZ = vec2(cos(azRad), sin(azRad));
+      vec2 acrossXZ = vec2(-dirXZ.y, dirXZ.x);
+      vec2 wPos = dirXZ * dist * 0.22;
+      vec2 grad = waterWave(wPos, dist);
+      vec2 wave = vec2(dot(grad, acrossXZ), dot(grad, dirXZ));
 
-      // The farther rows stand on the horizon: nothing of them below it.
-      if (layer < 2) b.cover *= boxCover(elevation, 0.0, 1000.0, pxElev);
+      sampleElev = max(0.18, waterY + wave.y * 0.8);
+      sampleAzimuth = azimuth + wave.x * 0.45;
+      sampleAz = sampleAzimuth / 360.0;
+      samplePxElev = pxElev * 2.5;
 
-      vec3 shaded = vec3(0.0);
-      if (b.cover > 0.0) {
-        shaded = cityShade(b, l, elevation, azimuth, uLights, seed, pxElev, haze);
-      }
-      colour = colour * (1.0 - b.cover) + shaded * b.cover;
-      opacity = 1.0 - (1.0 - opacity) * (1.0 - b.cover);
-
-      // The beacon is light, not a surface: it is added over what is there and
-      // is hidden only by what stands in front, which the next rows do by
-      // covering it.
-      if (layer > 0) colour += cityBeacon(b, elevation, pxElev, uLights);
+      reflSky = skyRadiance(sampleElev, abs(wrap180(sampleAzimuth - uSunAzimuth)));
+      float ce = cos(sampleElev * RADIANS);
+      vec3 reflDir = vec3(ce * sin(sampleAzimuth * RADIANS), sin(sampleElev * RADIANS), ce * cos(sampleAzimuth * RADIANS));
+      reflSky += waterGlint(reflDir, uSunAltitude, uSunAzimuth, uSunColour, 240.0);
+      reflSky += waterGlint(reflDir, uMoonAltitude, uMoonAzimuth, uMoonColour, 180.0);
     }
 
-    outColour = vec4(colour, 1.0 - opacity);
+    vec4 city = (isWater || elevation > -pxElev)
+      ? evalCity(sampleAz, sampleElev, sampleAzimuth, pxAzTurns, samplePxElev, uLights, isWater)
+      : vec4(0.0);
+
+    if (!isWater) {
+      // Seawall embankment between 0 and shoreElev, with skyline standing on 0.
+      float wall = boxCover(elevation, shoreElev, 0.0, pxElev);
+      vec3 colour = uAmbient * 0.055 * wall;
+      float opacity = wall;
+
+      if (wall > 0.0 && uLights > 0.0) {
+        float lampAz = fract(az * 420.0);
+        float dx = (lampAz - 0.5) / max(pxAzTurns * 420.0, 1e-3);
+        float dy = (elevation - shoreElev * 0.35) / pxElev;
+        colour += vec3(2.2e-4, 1.5e-4, 0.75e-4) * exp(-(dx * dx + dy * dy) / 2.2) * uLights * wall;
+      }
+
+      colour = colour * (1.0 - city.a) + city.rgb;
+      opacity = 1.0 - (1.0 - opacity) * (1.0 - city.a);
+      outColour = vec4(colour, 1.0 - opacity);
+      return;
+    }
+
+    vec3 reflected = reflSky * (1.0 - city.a * 0.92) + city.rgb * 0.92;
+    float fresnel = 0.05 + 0.95 * pow(clamp(1.0 - waterY / 42.0, 0.0, 1.0), 4.0);
+    vec3 deepWater = uAmbient * 0.04 + vec3(0.004, 0.008, 0.012) * max(uAmbient.b, 1e-6);
+    float shoreAO = mix(0.45, 1.0, smoothstep(shoreElev, shoreElev - 0.55, elevation));
+    vec3 waterCol = mix(deepWater, reflected, fresnel) * shoreAO;
+
+    if (uLights > 0.0) {
+      float under = exp(-waterY / 1.4);
+      waterCol += vec3(0.9e-5, 0.6e-5, 0.28e-5) * under * uLights;
+    }
+
+    outColour = vec4(waterCol, 0.0);
     return;
   }
 
@@ -1483,6 +1668,7 @@ uniform float uSunAzimuth;
 uniform vec3 uHazeToSun;
 uniform vec3 uHazeAway;
 uniform float uCityGlow;
+uniform float uCitySeed;
 
 out vec4 outColour;
 
@@ -1490,6 +1676,16 @@ float hash12(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
   p3 += dot(p3, p3.yzx + 33.33);
   return fract((p3.x + p3.y) * p3.z);
+}
+
+float cityCluster(float az) {
+  float x = fract(az) * 6.0;
+  float i = floor(x);
+  float f = x - i;
+  float u = f * f * (3.0 - 2.0 * f);
+  float a = hash12(vec2(mod(i, 6.0) + uCitySeed * 19.0, 3.0));
+  float b = hash12(vec2(mod(i + 1.0, 6.0) + uCitySeed * 19.0, 3.0));
+  return mix(a, b, u);
 }
 
 // One layer of rain. The pattern is columns, each with a streak per repeat of
@@ -1570,9 +1766,13 @@ void main() {
 
   // A city's lights, scattered by whatever is in the air above it: fog and rain
   // at night glow with them, low down, which is most of what makes a wet night
-  // street look the way it does. The warm of the windows, fading with height.
-  vec3 cityLight = vec3(2.0e-4, 1.45e-4, 0.78e-4) * uCityGlow * exp(-max(elevation, 0.0) / 9.0);
-  fogColour += cityLight * (elevation < 0.0 ? 0.3 : 0.5);
+  // street look the way it does. Smoothly attenuated across the horizon and
+  // concentrated near downtown clusters rather than cutting sharply at zero.
+  float cluster = 0.55 + 0.45 * smoothstep(0.3, 0.75, cityCluster(azimuth / 360.0));
+  float cityHeight = exp(-max(elevation, 0.0) / 9.0) * exp(-max(-elevation, 0.0) / 14.0);
+  float cityVeil = mix(0.36, 0.5, smoothstep(-1.5, 1.5, elevation));
+  vec3 cityLight = vec3(2.0e-4, 1.45e-4, 0.78e-4) * uCityGlow * cluster * cityHeight;
+  fogColour += cityLight * cityVeil;
 
   // Thickest at the ground and thinning with height, more slowly the denser it
   // is - and never quite nothing, so even high fog flattens the whole picture.
