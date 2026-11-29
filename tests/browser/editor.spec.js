@@ -3522,6 +3522,162 @@ test("below the city skyline, the waterfront reflects the sky and lights instead
   );
 });
 
+test("mountains have sunlit and shaded 2.5D slopes, alpine reflection below, and no north seam", async ({
+  page
+}) => {
+  await cityHarness(page);
+  const mtn = await page.evaluate(async () => {
+    const { sunPosition } = await import("/engine/index.js");
+    const c = window.__city;
+    // Late afternoon in November: sun low in the west-southwest so mountain
+    // facets catch crisp sunlight on one side of each ridge and cool shadow on the other.
+    const lateSun = Date.UTC(2026, 10, 10, 22, 45);
+    const place = { lat: 39.74, lon: -104.99 };
+    const sun = sunPosition(lateSun, place);
+    const viewAz = (sun.azimuth - 85 + 360) % 360;
+    const look = { skyline: "mountains", skylineHeight: 11, horizon: 0.72, bearing: viewAz };
+    const px = c.draw(look, lateSun);
+    const open = c.draw({ ...look, skyline: "none" }, lateSun);
+
+    // Measure luminance spread strictly inside the near mountain face (not sky,
+    // not the boundary pixel) and check the lake reflection below horizon.
+    const horizonRow = Math.round(c.H * 0.72);
+    const faceLumas = [];
+    for (let x = 0; x < c.W; x += 2) {
+      for (let row = horizonRow - Math.floor(c.H * 0.14); row < horizonRow - 2; row += 1) {
+        const y = c.H - 1 - row;
+        const i = (y * c.W + x) * 4;
+        const diff =
+          Math.abs(px[i] - open[i]) +
+          Math.abs(px[i + 1] - open[i + 1]) +
+          Math.abs(px[i + 2] - open[i + 2]);
+        // Interior mountain pixels differ sharply from the bright sky, far from thin edges.
+        if (diff > 60 && row > horizonRow - Math.floor(c.H * 0.06)) {
+          faceLumas.push(c.luma(px, x, row));
+        }
+      }
+    }
+    faceLumas.sort((a, b) => a - b);
+    const faceMean = faceLumas.reduce((a, b) => a + b, 0) / Math.max(faceLumas.length, 1);
+    const faceSd = Math.sqrt(
+      faceLumas.reduce((a, b) => a + (b - faceMean) ** 2, 0) / Math.max(faceLumas.length, 1)
+    );
+    const faceRange =
+      faceLumas.length > 20
+        ? faceLumas[Math.floor(faceLumas.length * 0.95)] -
+          faceLumas[Math.floor(faceLumas.length * 0.05)]
+        : 0;
+
+    let waterSum = 0;
+    let waterSum2 = 0;
+    let waterN = 0;
+    for (let row = horizonRow + Math.floor(c.H * 0.04); row < c.H - 4; row += 1) {
+      for (let x = 0; x < c.W; x += 2) {
+        const lum = c.luma(px, x, row);
+        waterSum += lum;
+        waterSum2 += lum * lum;
+        waterN += 1;
+      }
+    }
+    const waterMean = waterSum / waterN;
+    const waterSd = Math.sqrt(Math.max(0, waterSum2 / waterN - waterMean * waterMean));
+
+    const northA = c.draw({ ...look, bearing: 359.5 }, lateSun);
+    const northB = c.draw({ ...look, bearing: -0.5 }, lateSun);
+    let seam = 0;
+    for (let i = 0; i < northA.length; i += 4) {
+      const d =
+        Math.abs(northA[i] - northB[i]) +
+        Math.abs(northA[i + 1] - northB[i + 1]) +
+        Math.abs(northA[i + 2] - northB[i + 2]);
+      if (d > 30) seam += 1;
+    }
+
+    return { sunAlt: sun.altitude, count: faceLumas.length, faceSd, faceRange, waterSd, seam };
+  });
+
+  expect(mtn.sunAlt).toBeGreaterThan(3);
+  expect(mtn.count).toBeGreaterThan(2000);
+  expect(
+    mtn.faceSd,
+    "mountain ridges should have sunlit vs shaded slope variation"
+  ).toBeGreaterThan(6);
+  expect(mtn.faceRange, "sunlit snow/rock vs shadow range should be wide").toBeGreaterThan(22);
+  expect(mtn.waterSd, "alpine basin below should reflect sky and peaks").toBeGreaterThan(4);
+  expect(mtn.seam, "mountains should wrap seamlessly across north").toBeLessThan(50);
+});
+
+test("treeline has multi-layer foliage shading, groundscape below, and no north seam", async ({
+  page
+}) => {
+  await cityHarness(page);
+  const trees = await page.evaluate(async () => {
+    const { sunPosition } = await import("/engine/index.js");
+    const c = window.__city;
+    const golden = Date.UTC(2026, 10, 10, 23, 5);
+    const place = { lat: 39.74, lon: -104.99 };
+    const sun = sunPosition(golden, place);
+    const look = { skyline: "trees", skylineHeight: 8, horizon: 0.78, bearing: sun.azimuth };
+    const px = c.draw(look, golden);
+    const open = c.draw({ ...look, skyline: "none" }, golden);
+
+    const horizonRow = Math.round(c.H * 0.78);
+    const canopyLumas = [];
+    for (let x = 0; x < c.W; x += 2) {
+      for (let row = horizonRow - Math.floor(c.H * 0.08); row < horizonRow - 2; row += 1) {
+        const y = c.H - 1 - row;
+        const i = (y * c.W + x) * 4;
+        const diff =
+          Math.abs(px[i] - open[i]) +
+          Math.abs(px[i + 1] - open[i + 1]) +
+          Math.abs(px[i + 2] - open[i + 2]);
+        if (diff > 40) canopyLumas.push(c.luma(px, x, row));
+      }
+    }
+    const canopyMean = canopyLumas.reduce((a, b) => a + b, 0) / Math.max(canopyLumas.length, 1);
+    const canopySd = Math.sqrt(
+      canopyLumas.reduce((a, b) => a + (b - canopyMean) ** 2, 0) / Math.max(canopyLumas.length, 1)
+    );
+
+    let groundSum = 0;
+    let groundSum2 = 0;
+    let groundN = 0;
+    for (let row = horizonRow + Math.floor(c.H * 0.03); row < c.H - 4; row += 1) {
+      for (let x = 0; x < c.W; x += 2) {
+        const lum = c.luma(px, x, row);
+        groundSum += lum;
+        groundSum2 += lum * lum;
+        groundN += 1;
+      }
+    }
+    const groundMean = groundSum / groundN;
+    const groundSd = Math.sqrt(Math.max(0, groundSum2 / groundN - groundMean * groundMean));
+
+    const northA = c.draw({ ...look, bearing: 359.5 }, golden);
+    const northB = c.draw({ ...look, bearing: -0.5 }, golden);
+    let seam = 0;
+    for (let i = 0; i < northA.length; i += 4) {
+      const d =
+        Math.abs(northA[i] - northB[i]) +
+        Math.abs(northA[i + 1] - northB[i + 1]) +
+        Math.abs(northA[i + 2] - northB[i + 2]);
+      if (d > 30) seam += 1;
+    }
+
+    return { count: canopyLumas.length, canopySd, groundSd, seam };
+  });
+
+  expect(trees.count).toBeGreaterThan(1500);
+  expect(
+    trees.canopySd,
+    "foliage canopy should show layered depth and sunlit relief"
+  ).toBeGreaterThan(5);
+  expect(trees.groundSd, "forest meadow below horizon should not be a flat slab").toBeGreaterThan(
+    1.8
+  );
+  expect(trees.seam, "treeline should wrap seamlessly across north").toBeLessThan(50);
+});
+
 /* ---------------------------------------------------------------- weather */
 
 /**

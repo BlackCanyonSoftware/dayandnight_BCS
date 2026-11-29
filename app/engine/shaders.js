@@ -911,31 +911,67 @@ float hash12(vec2 p) {
   return fract((p3.x + p3.y) * p3.z);
 }
 
-float noise1(float x) {
+// Smooth value noise that repeats after period steps, so that what it drives
+// is continuous all the way round the horizon.
+float pnoise(float x, float period, float seed) {
   float i = floor(x);
   float f = x - i;
   float u = f * f * (3.0 - 2.0 * f);
-  return mix(hash11(i), hash11(i + 1.0), u);
+  float a = hash11(mod(i, period) + seed * 19.0);
+  float b = hash11(mod(i + 1.0, period) + seed * 19.0);
+  return mix(a, b, u);
 }
 
-// Ridged noise: the absolute value folded over, which turns the smooth humps
-// of ordinary fBm into the creases and peaks a mountain actually has.
-float ridges(float x, float seed, int octaves) {
-  float sum = 0.0;
-  float amplitude = 0.5;
-  float total = 0.0;
-  float f = 1.0;
+// Smooth periodic value noise returning (value, dValue/dx).
+vec2 pnoiseD(float x, float period, float seed) {
+  float i = floor(x);
+  float f = x - i;
+  float u = f * f * (3.0 - 2.0 * f);
+  float du = 6.0 * f * (1.0 - f);
+  float a = hash11(mod(i, period) + seed * 19.0);
+  float b = hash11(mod(i + 1.0, period) + seed * 19.0);
+  return vec2(mix(a, b, u), (b - a) * du);
+}
 
-  for (int i = 0; i < 6; i++) {
+// 2D smooth value noise for isotropic perspective ground textures.
+float noise2Val(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = p - i;
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash12(i);
+  float b = hash12(i + vec2(1.0, 0.0));
+  float c = hash12(i + vec2(0.0, 1.0));
+  float d = hash12(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// Periodic ridged multifractal in azimuth turns [0, 1), returning
+// (height in 0..1, signed crest slope across azimuth).
+vec2 periodicRidges(float az, float basePeriod, float seed, int octaves) {
+  float sum = 0.0;
+  float slope = 0.0;
+  float amp = 0.5;
+  float total = 0.0;
+  float per = basePeriod;
+  float weight = 1.0;
+
+  for (int i = 0; i < 5; i++) {
     if (i >= octaves) break;
-    float n = noise1(x * f + seed * 19.7 + float(i) * 37.0);
-    sum += amplitude * (1.0 - abs(2.0 * n - 1.0));
-    total += amplitude;
-    f *= 2.0;
-    amplitude *= 0.5;
+    vec2 n = pnoiseD(az * per, per, seed + float(i) * 3.17);
+    float s = 2.0 * n.x - 1.0;
+    float r = 1.0 - abs(s);
+    float shaped = r * r * weight;
+    weight = clamp(shaped * 1.65, 0.22, 1.0);
+    sum += amp * (r * 0.65 + shaped * 0.35);
+    // Smoothly sharp crest sign so peak aretes crisp up without 1-bit vertical seams.
+    float smoothS = s / sqrt(s * s + 0.035);
+    slope += amp * (-2.0 * smoothS * n.y * (0.45 + 0.55 * r));
+    total += amp;
+    per *= 2.0;
+    amp *= 0.5;
   }
 
-  return sum / max(total, 1e-5);
+  return vec2(sum / max(total, 1e-5), slope / max(total, 1e-5));
 }
 
 // ---------------------------------------------------------------- the city
@@ -969,17 +1005,6 @@ float ridges(float x, float seed, int octaves) {
 // city and nothing is stored.
 
 const float DEG = 0.017453292;
-
-// Smooth value noise that repeats after period steps, so that what it drives
-// is continuous all the way round the horizon.
-float pnoise(float x, float period, float seed) {
-  float i = floor(x);
-  float f = x - i;
-  float u = f * f * (3.0 - 2.0 * f);
-  float a = hash11(mod(i, period) + seed * 19.0);
-  float b = hash11(mod(i + 1.0, period) + seed * 19.0);
-  return mix(a, b, u);
-}
 
 // How much of the interval [lo, hi] a pixel centred on x and px wide covers.
 // Exact for a box, which is what makes a one-pixel spire a faint line rather
@@ -1474,6 +1499,271 @@ vec3 waterGlint(vec3 reflDir, float bodyAlt, float bodyAz, vec3 bodyColour, floa
   return bodyColour * (tight * 0.45 + broad) * smoothstep(-1.5, 2.0, bodyAlt);
 }
 
+// Three periodic mountain ranges with 2.5D polar spur/couloir normal shading,
+// snowfields, timberline foliage, valley mist, and directional sun/moon lighting.
+// Only called from one site in main() so SwiftShader never compiles duplicates.
+vec4 evalMountains(float az, float elevation, float azimuth, float pxElev, bool isReflection) {
+  vec3 colour = vec3(0.0);
+  float opacity = 0.0;
+
+  float azR = azimuth * RADIANS;
+  vec3 toH = vec3(sin(azR), 0.0, cos(azR));
+  vec3 right = vec3(cos(azR), 0.0, -sin(azR));
+
+  float sunAzR = uSunAzimuth * RADIANS;
+  float sunAlR = uSunAltitude * RADIANS;
+  vec3 sunDir = vec3(cos(sunAlR) * sin(sunAzR), sin(sunAlR), cos(sunAlR) * cos(sunAzR));
+
+  float mAzR = uMoonAzimuth * RADIANS;
+  float mAlR = uMoonAltitude * RADIANS;
+  vec3 mDir = vec3(cos(mAlR) * sin(mAzR), sin(mAlR), cos(mAlR) * cos(mAzR));
+
+  float fromSun = abs(wrap180(azimuth - uSunAzimuth)) / 180.0;
+  vec3 air = mix(uHazeAway, uHazeToSun, pow(clamp(1.0 - fromSun, 0.0, 1.0), 1.35));
+
+  for (int layer = 2; layer >= 0; layer--) {
+    float l = float(layer);
+    float per = layer == 2 ? 16.0 : layer == 1 ? 11.0 : 7.0;
+    float seed = uSeed + l * 19.3;
+    int oct = isReflection ? 3 : (layer == 0 ? 4 : 5);
+    vec2 r = periodicRidges(az, per, seed, oct);
+
+    float h = layer == 0
+      ? 0.44 + 0.56 * pow(r.x, 1.35)
+      : layer == 1
+        ? 0.18 + 0.80 * pow(r.x, 1.55)
+        : 0.04 + 0.65 * pow(r.x, 1.72);
+    float top = h * uHeight;
+    float cover = boxCover(elevation, -1000.0, top, pxElev);
+    if (cover <= 0.0) continue;
+
+    float drop = clamp((top - elevation) / max(uHeight, 0.2), 0.0, 1.2);
+    float elevFrac = clamp(elevation / max(uHeight, 0.2), 0.0, 1.2);
+
+    // Sample eroded spurs and couloirs in periodic polar circle coordinates so
+    // ridges fan outward down the flank without vertical seams or north tears.
+    vec2 radPos = toH.xz * (per * 0.42) * (1.0 - drop * 0.24) + vec2(l * 3.7, fract(uSeed * 0.13) * 11.0);
+    vec2 spurG = noise2Grad(radPos);
+    vec2 cragG = noise2Grad(radPos * 2.5 + vec2(7.3, 4.1));
+    float rockVar = noise2Val(radPos * 3.2 + vec2(2.9, 5.7));
+    float snowMaskNoise = noise2Val(radPos * 1.4 + vec2(9.1, 3.4));
+
+    vec2 totG = spurG * 0.65 + cragG * 0.35;
+    float crestMix = exp(-drop * 3.2);
+    float nx = clamp(r.y * 0.65 * crestMix + dot(totG, right.xz) * 0.58, -1.6, 1.6);
+    float ny = 0.56 + 0.24 * (1.0 - smoothstep(0.0, 1.3, abs(nx)));
+    float nz = 0.68 + dot(totG, toH.xz) * 0.22;
+    vec3 N = normalize(right * nx + vec3(0.0, ny, 0.0) - toH * max(nz, 0.35));
+
+    float ndotl = max(dot(N, sunDir), 0.0) * smoothstep(-2.0, 2.5, uSunAltitude);
+    float behindSun = pow(max(dot(toH, sunDir), 0.0), 3.0) * smoothstep(-3.0, 12.0, uSunAltitude);
+    float rim = exp(-max(top - elevation, 0.0) / max(pxElev * 2.5, 0.04)) * behindSun * 0.45;
+    float mNdotl = max(dot(N, mDir), 0.0) * smoothstep(-1.0, 4.0, uMoonAltitude);
+
+    float snowThresh = layer == 2 ? 0.68 : layer == 1 ? 0.45 : 0.42;
+    float snowField = smoothstep(snowThresh, snowThresh + 0.22, elevFrac + (snowMaskNoise - 0.5) * 0.18);
+    float ledgeMask = smoothstep(0.32, 0.60, N.y + (0.5 - rockVar) * 0.18);
+    float snow = snowField * ledgeMask;
+
+    float forest = (layer == 2 ? 1.0 : layer == 1 ? 0.55 : 0.0)
+                 * smoothstep(0.48, 0.14, elevFrac + (rockVar - 0.5) * 0.14);
+    float grain = 0.82 + 0.36 * rockVar;
+    vec3 rockAlb = mix(vec3(0.13, 0.125, 0.14), vec3(0.23, 0.21, 0.19), snowMaskNoise) * grain;
+    vec3 timberAlb = vec3(0.036, 0.060, 0.030) * grain;
+    vec3 snowAlb = vec3(0.72, 0.77, 0.85);
+    vec3 albedo = mix(mix(rockAlb, timberAlb, forest), snowAlb, snow);
+
+    vec3 skyUp = uAmbient * mix(0.18, 0.32, N.y);
+    vec3 sunLit = uSunColour * (0.20 * ndotl + rim);
+    vec3 moonLit = uMoonColour * (0.04 + 0.75 * mNdotl);
+    vec3 lit = albedo * (skyUp + sunLit + moonLit);
+
+    float hazeAmt = layer == 0 ? 0.46 : layer == 1 ? 0.22 : 0.04;
+    float valleyMist = (layer == 0 ? 0.20 : layer == 1 ? 0.14 : 0.05)
+                     * exp(-max(elevation, 0.0) / max(uHeight * 0.24, 0.25));
+    float mixHaze = clamp(hazeAmt + valleyMist * (1.0 - hazeAmt), 0.0, 0.78);
+    vec3 layerCol = mix(lit, air * 0.72, mixHaze);
+
+    float w = cover * (1.0 - opacity);
+    colour += layerCol * w;
+    opacity += w;
+    if (opacity >= 0.998) break;
+  }
+
+  return vec4(colour, opacity);
+}
+
+// Multi-layer overlapping organic treeline combining dense ragged conifers,
+// multi-lobed broadleaf crowns, continuous brush undergrowth, and rim glow.
+vec4 evalTrees(float az, float elevation, float azimuth, float pxAzTurns, float pxElev) {
+  vec3 colour = vec3(0.0);
+  float opacity = 0.0;
+
+  float fromSun = abs(wrap180(azimuth - uSunAzimuth)) / 180.0;
+  vec3 air = mix(uHazeAway, uHazeToSun, pow(clamp(1.0 - fromSun, 0.0, 1.0), 1.35));
+  float sunSide = sin((uSunAzimuth - azimuth) * RADIANS);
+  float fromViewer = -cos((uSunAzimuth - azimuth) * RADIANS) * cos(uSunAltitude * RADIANS);
+  float sunUp = smoothstep(-1.5, 4.0, uSunAltitude);
+  float moonUp = smoothstep(-1.0, 4.0, uMoonAltitude);
+  float backGlow = pow(max(cos((azimuth - uSunAzimuth) * RADIANS), 0.0), 3.0)
+                 * smoothstep(-3.0, 14.0, uSunAltitude);
+
+  // Continuous global shrub/brush base under both tree belts (zero cell cuts).
+  float brushTex = 0.72 + 0.56 * pnoise(az * 360.0 + elevation * 8.0, 360.0, uSeed + 9.3);
+
+  for (int layer = 1; layer >= 0; layer--) {
+    float l = float(layer);
+    float slots = layer == 1 ? 128.0 : 185.0;
+    float scale = layer == 1 ? 1.0 : 0.88;
+    float hazeAmt = layer == 1 ? 0.04 : 0.36;
+    float seed = uSeed + l * 31.7 + 5.0;
+
+    float underTop = (0.26 + 0.16 * pnoise(az * 68.0, 68.0, seed + 1.9)
+                    + 0.08 * pnoise(az * 210.0, 210.0, seed + 4.3)) * scale * uHeight;
+    float underCov = boxCover(elevation, -1000.0, underTop, pxElev);
+
+    float x = az * slots;
+    float baseI = floor(x);
+    float treeCov = 0.0;
+    float bestLit = 0.35;
+    float bestRelH = clamp(elevation / max(underTop, 0.1), 0.0, 1.0);
+    float bestEdge = 0.0;
+    float bestWarm = 0.5;
+    float bestType = 0.0;
+    float bestTop = 0.0;
+
+    // Check adjacent jittered slots so neighboring crowns naturally overlap.
+    for (int k = -1; k <= 1; k++) {
+      float j = baseI + float(k);
+      float id = mod(j, slots);
+
+      float ctr = j + 0.5 + (hash11(id * 5.13 + seed * 3.7) - 0.5) * 0.7;
+      float H = (0.36 + 0.64 * pow(hash11(id * 17.3 + seed), 0.72)) * scale * uHeight;
+      if (elevation > H * 1.12 + pxElev) continue;
+
+      float rType = hash11(id * 11.7 + seed * 4.3);
+      float dxSlots = x - ctr;
+      float pxSlots = pxAzTurns * slots;
+      float halfSlot = (rType < 0.60 ? 0.66 : 0.88) * (0.78 + 0.44 * hash11(id * 21.1 + seed));
+      if (abs(dxSlots) > halfSlot * 1.45 + pxSlots) continue;
+
+      float v = clamp(elevation / max(H, 1e-4), 0.0, 1.2);
+      float cov = 0.0;
+      float edgeP = 0.0;
+      float dxNorm = clamp(dxSlots / halfSlot, -1.5, 1.5);
+
+      if (rType < 0.60) {
+        // Bushy asymmetric spruce/pine silhouette broken by ragged needle clusters.
+        float foliageJit = (pnoise(az * 420.0 + v * 19.0, 420.0, seed + id * 0.17) - 0.5) * 0.34
+                         + (pnoise(az * 180.0 - v * 11.0, 180.0, seed) - 0.5) * 0.18;
+        float whorls = 5.0 + floor(hash11(id * 41.3 + seed) * 4.0);
+        float phase = fract(v * whorls);
+        float bough = 0.72 + 0.32 * min(phase / 0.22, 1.0) * (1.0 - 0.72 * phase);
+        float halfW = (pow(max(1.0 - v, 0.0), 0.88) * bough + foliageJit * (0.35 + 0.65 * (1.0 - v)))
+                    * smoothstep(0.0, 0.05, 1.0 - v);
+        halfW = max(halfW, 0.02);
+        float distIn = (halfW - abs(dxNorm)) * halfSlot;
+        cov = clamp(distIn / max(pxSlots, 1e-5) + 0.5, 0.0, 1.0) * boxCover(elevation, -1000.0, H, pxElev);
+        edgeP = 1.0 - clamp(distIn / max(halfW * halfSlot, 0.08), 0.0, 1.0);
+      } else {
+        // Asymmetric billowy deciduous foliage clusters.
+        float asym = (hash11(id * 33.7 + seed) - 0.5) * 0.35;
+        float lob = 1.0
+                  + 0.24 * (pnoise(az * 340.0 + v * 14.0, 340.0, seed) - 0.5)
+                  + 0.14 * sin((dxNorm - asym) * 7.5 + id * 3.1)
+                  + 0.10 * cos((v - 0.56) * 9.0 + id * 7.3);
+        vec2 q = vec2((dxNorm - asym * 0.4) / 0.88, (v - 0.54) / 0.44);
+        float dLeaf = length(q) - lob;
+        float pxQ = max(length(vec2(pxSlots / (halfSlot * 0.88), (pxElev / max(H, 1e-4)) / 0.44)), 1e-4);
+        cov = clamp(-dLeaf / pxQ + 0.5, 0.0, 1.0) * boxCover(elevation, -1000.0, H * 1.10, pxElev);
+        edgeP = 1.0 - clamp(-dLeaf, 0.0, 1.0);
+      }
+
+      // Take whichever overlapping crown rises tallest or strongest here.
+      if (cov > 0.0 && (cov > treeCov || (cov > 0.5 && H > bestTop))) {
+        treeCov = max(treeCov, cov);
+        bestTop = H;
+        bestLit = clamp(
+          0.30 + 0.65 * (dxNorm * sunSide * 0.8 + max(fromViewer, 0.0) * 0.45 + 0.3 * sin(uSunAltitude * RADIANS)),
+          0.0,
+          1.0
+        ) * sunUp;
+        bestRelH = clamp(elevation / max(H, 1e-4), 0.0, 1.0);
+        bestEdge = edgeP;
+        bestWarm = hash11(id * 67.3 + seed);
+        bestType = rType;
+      }
+    }
+
+    float cover = max(treeCov, underCov);
+    if (cover <= 0.0) continue;
+
+    bool hasTree = treeCov > underCov * 0.5;
+    float clump = 0.66 + 0.68 * pnoise(az * 460.0 + bestRelH * 16.0, 460.0, seed + 5.1);
+
+    vec3 canopyAlb = bestType < 0.60
+      ? mix(vec3(0.018, 0.038, 0.017), vec3(0.028, 0.048, 0.022), bestWarm)
+      : mix(vec3(0.028, 0.048, 0.018), vec3(0.044, 0.056, 0.020), bestWarm);
+    vec3 brushAlb = vec3(0.020, 0.036, 0.017) * brushTex;
+    vec3 albedo = hasTree ? canopyAlb * clump : brushAlb;
+
+    float litFactor = hasTree ? bestLit : clamp(0.28 + 0.4 * max(fromViewer, 0.0), 0.0, 1.0) * sunUp;
+    float upFactor = hasTree ? bestRelH : 0.25;
+
+    vec3 lit = albedo * (
+      uAmbient * (0.34 + 0.38 * upFactor)
+      + uSunColour * 0.11 * litFactor * (0.45 + 0.65 * upFactor)
+      + uMoonColour * (0.04 + 0.48 * moonUp)
+    );
+    if (hasTree) {
+      lit += uSunColour * vec3(0.06, 0.075, 0.022) * backGlow * smoothstep(0.25, 0.85, bestRelH) * smoothstep(0.35, 0.95, bestEdge);
+    }
+
+    float mist = (layer == 0 ? 0.14 : 0.06) * exp(-max(elevation, 0.0) / max(uHeight * 0.22, 0.2));
+    vec3 layerCol = mix(lit, air * 0.65, clamp(hazeAmt + mist * (1.0 - hazeAmt), 0.0, 0.82));
+
+    float w = cover * (1.0 - opacity);
+    colour += layerCol * w;
+    opacity += w;
+    if (opacity >= 0.998) break;
+  }
+
+  return vec4(colour, opacity);
+}
+
+// Rolling mossy meadow and ground mist extending downward below a treeline.
+vec3 evalMeadow(float azimuth, float elevation) {
+  float groundY = max(-elevation, 0.015);
+  float dist = min(1.0 / max(groundY * RADIANS, 0.004), 220.0);
+  float azR = azimuth * RADIANS;
+  vec2 dirXZ = vec2(cos(azR), sin(azR));
+  vec2 wPos = dirXZ * dist * 0.08;
+
+  float swell = noise2Val(wPos * 1.4 + vec2(uSeed * 3.1, 1.7));
+  float tufts = noise2Val(wPos * 9.5 + vec2(7.3, uSeed * 5.2));
+  float fine = noise2Val(wPos * 28.0);
+  float patchTex = 0.55 * tufts + 0.45 * fine;
+
+  vec3 albedo = mix(vec3(0.025, 0.044, 0.020), vec3(0.062, 0.086, 0.030), patchTex);
+  float sunUp = smoothstep(-1.5, 4.0, uSunAltitude);
+  float moonUp = smoothstep(-1.0, 4.0, uMoonAltitude);
+  float slopeSun = (0.42 + 0.58 * swell) * max(sin(uSunAltitude * RADIANS) * 0.8 + 0.2, 0.0);
+
+  vec3 lit = albedo * (
+    uAmbient * (0.40 + 0.25 * swell)
+    + uSunColour * 0.14 * sunUp * slopeSun
+    + uMoonColour * (0.05 + 0.45 * moonUp)
+  );
+
+  float shoreAO = mix(0.45, 1.0, smoothstep(0.0, -0.45, elevation));
+  lit *= shoreAO;
+
+  float fromSun = abs(wrap180(azimuth - uSunAzimuth)) / 180.0;
+  vec3 air = mix(uHazeAway, uHazeToSun, pow(clamp(1.0 - fromSun, 0.0, 1.0), 1.35));
+  float mist = 0.07 * exp(-groundY / 0.9);
+  return mix(lit, air * 0.55, mist);
+}
+
 void main() {
   vec2 inWindow = gl_FragCoord.xy / uResolution;
   vec2 inSpan = (uCrop.xy + vec2(inWindow.x, 1.0 - inWindow.y) * uCrop.zw) / uSpan;
@@ -1485,147 +1775,120 @@ void main() {
   // span that wraps past north does not meet a seam.
   float az = azimuth / 360.0;
 
-  if (uStyle == 2) {
-    // The size of a pixel, taken before anything diverges, and used to give
-    // every edge a pixel's width of softness.
-    float pxAzTurns = fwidth(azimuth) / 360.0;
-    float pxElev = max(fwidth(elevation), 1e-5);
+  // The size of a pixel, taken before anything diverges, and used to give
+  // every edge a pixel's width of softness.
+  float pxAzTurns = fwidth(azimuth) / 360.0;
+  float pxElev = max(fwidth(elevation), 1e-5);
 
-    // Nothing stands higher than this, so most of the frame stops here.
-    if (elevation > uHeight * 4.2) {
+  if (uStyle == 3) {
+    if (elevation > uHeight * 1.35) {
       outColour = vec4(0.0, 0.0, 0.0, 1.0);
       return;
     }
-
-    float shoreElev = -0.22 * clamp(uHeight / 8.0, 0.4, 1.35);
-    bool isWater = elevation < shoreElev;
-
-    float waterY = max(-(elevation - shoreElev), 0.015);
-    float sampleAz = az;
-    float sampleElev = elevation;
-    float sampleAzimuth = azimuth;
-    float samplePxElev = pxElev;
-    vec3 reflSky = vec3(0.0);
-
-    if (isWater) {
-      float dist = 1.0 / max(waterY * RADIANS, 0.0025);
-      float azRad = azimuth * RADIANS;
-      vec2 dirXZ = vec2(cos(azRad), sin(azRad));
-      vec2 acrossXZ = vec2(-dirXZ.y, dirXZ.x);
-      vec2 wPos = dirXZ * dist * 0.22;
-      vec2 grad = waterWave(wPos, dist);
-      vec2 wave = vec2(dot(grad, acrossXZ), dot(grad, dirXZ));
-
-      sampleElev = max(0.18, waterY + wave.y * 0.8);
-      sampleAzimuth = azimuth + wave.x * 0.45;
-      sampleAz = sampleAzimuth / 360.0;
-      samplePxElev = pxElev * 2.5;
-
-      reflSky = skyRadiance(sampleElev, abs(wrap180(sampleAzimuth - uSunAzimuth)));
-      float ce = cos(sampleElev * RADIANS);
-      vec3 reflDir = vec3(ce * sin(sampleAzimuth * RADIANS), sin(sampleElev * RADIANS), ce * cos(sampleAzimuth * RADIANS));
-      reflSky += waterGlint(reflDir, uSunAltitude, uSunAzimuth, uSunColour, 240.0);
-      reflSky += waterGlint(reflDir, uMoonAltitude, uMoonAzimuth, uMoonColour, 180.0);
-    }
-
-    vec4 city = (isWater || elevation > -pxElev)
-      ? evalCity(sampleAz, sampleElev, sampleAzimuth, pxAzTurns, samplePxElev, uLights, isWater)
+    vec4 trees = elevation > -pxElev
+      ? evalTrees(az, elevation, azimuth, pxAzTurns, pxElev)
       : vec4(0.0);
-
-    if (!isWater) {
-      // Seawall embankment between 0 and shoreElev, with skyline standing on 0.
-      float wall = boxCover(elevation, shoreElev, 0.0, pxElev);
-      vec3 colour = uAmbient * 0.055 * wall;
-      float opacity = wall;
-
-      if (wall > 0.0 && uLights > 0.0) {
-        float lampAz = fract(az * 420.0);
-        float dx = (lampAz - 0.5) / max(pxAzTurns * 420.0, 1e-3);
-        float dy = (elevation - shoreElev * 0.35) / pxElev;
-        colour += vec3(2.2e-4, 1.5e-4, 0.75e-4) * exp(-(dx * dx + dy * dy) / 2.2) * uLights * wall;
-      }
-
-      colour = colour * (1.0 - city.a) + city.rgb;
-      opacity = 1.0 - (1.0 - opacity) * (1.0 - city.a);
-      outColour = vec4(colour, 1.0 - opacity);
+    if (elevation >= 0.0) {
+      outColour = vec4(trees.rgb, 1.0 - trees.a);
       return;
     }
-
-    vec3 reflected = reflSky * (1.0 - city.a * 0.92) + city.rgb * 0.92;
-    float fresnel = 0.05 + 0.95 * pow(clamp(1.0 - waterY / 42.0, 0.0, 1.0), 4.0);
-    vec3 deepWater = uAmbient * 0.04 + vec3(0.004, 0.008, 0.012) * max(uAmbient.b, 1e-6);
-    float shoreAO = mix(0.45, 1.0, smoothstep(shoreElev, shoreElev - 0.55, elevation));
-    vec3 waterCol = mix(deepWater, reflected, fresnel) * shoreAO;
-
-    if (uLights > 0.0) {
-      float under = exp(-waterY / 1.4);
-      waterCol += vec3(0.9e-5, 0.6e-5, 0.28e-5) * under * uLights;
-    }
-
-    outColour = vec4(waterCol, 0.0);
+    vec3 meadow = evalMeadow(azimuth, elevation);
+    float tCov = trees.a;
+    outColour = vec4(meadow * (1.0 - tCov) + trees.rgb, 0.0);
     return;
   }
 
-  float profile = 0.0;
-  float far = 0.0;
-  if (uStyle == 1) {
-    // Two ranges, and the far one sits HIGHER in the frame rather than lower.
-    //
-    // The obvious arrangement - a shorter far range behind a taller near one -
-    // does not work, and the reason is a property of the noise rather than of
-    // mountains. Ridged noise clusters near its mean, so two ranges drawn the
-    // same way differ by far less than their extremes suggest, and a far range
-    // scaled to two thirds is then hidden everywhere. It was: the first
-    // version drew one black mass.
-    //
-    // Giving the far range a high baseline and little variation, and the near
-    // range a low baseline and a lot, is also what the eye expects. A distant
-    // range reads as a pale band along the top of the near one, with the near
-    // ridge cutting into it.
-    far = 0.52 + 0.48 * ridges(az * 7.0, uSeed + 3.0, 4);
-
-    // Raised to a power to push the valleys down and leave the peaks, which
-    // is what gives the near range somewhere for the far one to show through.
-    profile = 0.92 * pow(ridges(az * 13.0, uSeed, 5), 1.7);
-  } else if (uStyle == 3) {
-    // Trees: high frequency, low amplitude, with a solid band underneath so
-    // the gaps between trunks do not show sky at ground level.
-    profile = 0.45 + 0.55 * ridges(az * 95.0, uSeed, 3);
-  }
-
-  float nearTop = profile * uHeight;
-  float farTop = far * uHeight;
-
-  // Nothing of ours is here; leave the frame alone.
-  if (elevation > nearTop && elevation > farTop) {
+  // Mountains (uStyle == 1) and City (uStyle == 2) both sit behind a body of
+  // water and share one projection/reflection evaluation site so drivers never
+  // duplicate the sky lookup or ripple pass.
+  float maxCover = uStyle == 1 ? uHeight * 1.12 : uHeight * 4.2;
+  if (elevation > maxCover) {
     outColour = vec4(0.0, 0.0, 0.0, 1.0);
     return;
   }
 
-  bool isNear = elevation <= nearTop;
+  float shoreScale = clamp(uHeight / 8.0, 0.4, 1.35);
+  float shoreElev = uStyle == 1
+    ? -(0.07 + 0.12 * pnoise(az * 18.0, 18.0, uSeed + 7.4)) * shoreScale
+    : -0.22 * shoreScale;
+  bool isWater = elevation < shoreElev;
 
-  // The silhouette is lit by the whole sky above it. A very low albedo, so it
-  // reads as dark against anything bright, and takes the sky's own colour
-  // against anything dim.
-  vec3 body = uAmbient * 0.085;
+  float waterY = max(-(elevation - shoreElev), 0.015);
+  float sampleAz = az;
+  float sampleElev = elevation;
+  float sampleAzimuth = azimuth;
+  float samplePxElev = pxElev;
+  vec3 reflSky = vec3(0.0);
 
-  if (!isNear) {
-    // The far range, mixed towards the haze by distance. This blend is what
-    // makes two ranges read as near and far rather than as one shape.
-    //
-    // The haze is not one colour across the frame. The sky near the horizon is
-    // warm towards the sun and cold away from it, and a distant range takes
-    // the colour of whatever is behind it - so a ridge below a sunset glows
-    // and the same ridge on the other side of the sky stays grey. Two samples
-    // and an interpolation, rather than the single colour this first had,
-    // which made the far range the same olive band all the way along.
-    float fromSun = abs(wrap180(azimuth - uSunAzimuth)) / 180.0;
-    vec3 haze = mix(uHazeToSun, uHazeAway, fromSun);
+  if (isWater) {
+    float dist = 1.0 / max(waterY * RADIANS, 0.0025);
+    float azRad = azimuth * RADIANS;
+    vec2 dirXZ = vec2(cos(azRad), sin(azRad));
+    vec2 acrossXZ = vec2(-dirXZ.y, dirXZ.x);
+    vec2 wPos = dirXZ * dist * 0.22;
+    vec2 grad = waterWave(wPos, dist);
+    vec2 wave = vec2(dot(grad, acrossXZ), dot(grad, dirXZ));
+    float waveScale = uStyle == 1 ? 0.50 : 1.0;
 
-    body = mix(uAmbient * 0.11, haze, 0.62);
+    sampleElev = max(0.18, waterY + wave.y * 0.8 * waveScale);
+    sampleAzimuth = azimuth + wave.x * 0.45 * waveScale;
+    sampleAz = sampleAzimuth / 360.0;
+    samplePxElev = pxElev * 2.5;
+
+    reflSky = skyRadiance(sampleElev, abs(wrap180(sampleAzimuth - uSunAzimuth)));
+    float ce = cos(sampleElev * RADIANS);
+    vec3 reflDir = vec3(ce * sin(sampleAzimuth * RADIANS), sin(sampleElev * RADIANS), ce * cos(sampleAzimuth * RADIANS));
+    reflSky += waterGlint(reflDir, uSunAltitude, uSunAzimuth, uSunColour, 240.0);
+    reflSky += waterGlint(reflDir, uMoonAltitude, uMoonAzimuth, uMoonColour, 180.0);
   }
 
-  outColour = vec4(body, 0.0);
+  vec4 fg = vec4(0.0);
+  if (isWater || elevation > -pxElev) {
+    fg = uStyle == 2
+      ? evalCity(sampleAz, sampleElev, sampleAzimuth, pxAzTurns, samplePxElev, uLights, isWater)
+      : evalMountains(sampleAz, sampleElev, sampleAzimuth, samplePxElev, isWater);
+  }
+
+  if (!isWater) {
+    // Bank between 0 and shoreElev: concrete seawall for city, rocky/mossy bank for mountains.
+    float bank = boxCover(elevation, shoreElev, 0.0, pxElev);
+    vec3 colour = uStyle == 2
+      ? uAmbient * 0.055 * bank
+      : mix(vec3(0.10, 0.105, 0.095), vec3(0.06, 0.075, 0.045), pnoise(az * 84.0, 84.0, uSeed + 3.1))
+        * (uAmbient * 0.5 + uSunColour * 0.10 * smoothstep(-1.5, 4.0, uSunAltitude))
+        * bank;
+    float opacity = bank;
+
+    if (uStyle == 2 && bank > 0.0 && uLights > 0.0) {
+      float lampAz = fract(az * 420.0);
+      float dx = (lampAz - 0.5) / max(pxAzTurns * 420.0, 1e-3);
+      float dy = (elevation - shoreElev * 0.35) / pxElev;
+      colour += vec3(2.2e-4, 1.5e-4, 0.75e-4) * exp(-(dx * dx + dy * dy) / 2.2) * uLights * bank;
+    }
+
+    colour = colour * (1.0 - fg.a) + fg.rgb;
+    opacity = 1.0 - (1.0 - opacity) * (1.0 - fg.a);
+    outColour = vec4(colour, 1.0 - opacity);
+    return;
+  }
+
+  float reflAtten = uStyle == 2 ? 0.92 : 0.88;
+  vec3 reflected = reflSky * (1.0 - fg.a * reflAtten) + fg.rgb * reflAtten;
+  float fresnel = uStyle == 2
+    ? 0.05 + 0.95 * pow(clamp(1.0 - waterY / 42.0, 0.0, 1.0), 4.0)
+    : 0.04 + 0.56 * pow(clamp(1.0 - waterY / 18.0, 0.0, 1.0), 4.0);
+  vec3 deepWater = uStyle == 2
+    ? uAmbient * 0.04 + vec3(0.004, 0.008, 0.012) * max(uAmbient.b, 1e-6)
+    : uAmbient * 0.025 + vec3(0.002, 0.0065, 0.0095) * max(uAmbient.b, 1e-6);
+  float shoreAO = mix(0.45, 1.0, smoothstep(shoreElev, shoreElev - 0.55, elevation));
+  vec3 waterCol = mix(deepWater, reflected, fresnel) * shoreAO;
+
+  if (uStyle == 2 && uLights > 0.0) {
+    float under = exp(-waterY / 1.4);
+    waterCol += vec3(0.9e-5, 0.6e-5, 0.28e-5) * under * uLights;
+  }
+
+  outColour = vec4(waterCol, 0.0);
 }
 `;
 
