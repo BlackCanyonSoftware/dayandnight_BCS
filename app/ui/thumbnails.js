@@ -61,6 +61,12 @@ const SHOWCASE_PLACE = { lat: 39.74, lon: -104.99 };
  * @returns {Promise<Map<string, string>>}
  */
 export async function renderLookThumbnails(width, height) {
+  // Let the first preview frame paint and handle immediate user input before
+  // spinning up a second WebGL context to compile and render look thumbnails.
+  await new Promise((resolve) =>
+    globalThis.requestAnimationFrame(() => globalThis.setTimeout(resolve, 150))
+  );
+
   /** @type {Map<string, string>} */
   const shots = new Map();
 
