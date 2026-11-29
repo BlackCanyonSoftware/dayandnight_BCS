@@ -354,27 +354,29 @@ persisted position, so that a restart does not move the clouds.
 
 ## Now
 
-### Milestone 4 - the horizon `in progress` (M)
+### Milestone 4 - the horizon `done, GPU unmeasured` (M)
 
 US-032. A silhouette layer. Cheap to render, and the largest single gain in
 perceived quality per unit of work.
 
-**Built, and not as the scope described.** The library is computed rather than
-bundled - four styles (nothing, mountains, a city, a treeline) with a seed that
-walks through every variation of each, rather than a folder of drawings. The
-reasoning is in `ARCHITECTURE.md`; briefly, a bitmap library would be the only
-painted thing in the product, needs licensing, needs shipping, and needs
-stretching across a span that may be three monitors wide.
+**Built.** Both halves of US-032 are now implemented:
 
-The silhouette is lit by the sky above it rather than drawn black, the far
-mountain range takes the colour of the horizon behind it, and a city's windows
-come on through dusk a few at a time.
-
-**Looks that use a horizon: done** - mountains, an edge of town and a treeline
-are in the gallery.
-
-**Still to do.** The user's own PNG, which is the half of US-032 this does not
-cover and is a genuinely different feature.
+- **Computed horizons** (`none`, `mountains`, `city`, `treeline`):
+  - **City (`evalCity`):** jittered periodic slots, 3D rooftop/eaves perspective,
+    turned sun/moonlit facades, glass/brick/stone materials, floodlit crowns,
+    seawall and periodic shimmering waterfront river reflection, plus smooth
+    cross-horizon weather fog bloom.
+  - **Mountains (`evalMountains`):** three depth ranges with polar slope
+    normals (`spur`/`couloir` ridges), snowfields above timberline, valley
+    mist, and a calm alpine lake reflection.
+  - **Treeline (`evalTrees`):** overlapping spruce and broadleaf crowns with
+    golden backlit rim glow and rolling meadow foreground.
+- **Custom horizon PNG/WebP (`custom` + `skylineImage`):** users can upload a
+  transparent-sky PNG/WebP image in the Horizon panel. Decoded in the renderer via
+  `ui/horizon-image.js`, stored as a validated data URL (`<= 750_000` chars) on
+  the preset, lit by day/twilight/moonlight and aerial haze in linear light, and
+  pushed cleanly to desktop wallpaper surfaces via shared `normalisePreset` in
+  `desktop/main.js`.
 
 **The city, which the owner found tacky twice** (2026-11-12, and again
 2026-11-13 after the windows alone were reworked: "just some rectangles put on

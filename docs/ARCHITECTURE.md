@@ -417,9 +417,11 @@ correct by construction - there is no state to restore.
 - **Security model.** No server, no accounts, no personal data beyond a
   latitude and longitude the user typed. The threats that apply are local: an
   untrusted preset file (validated against a schema, and it carries data only,
-  never code), an untrusted user PNG for a later horizon layer (decoded in the
-  renderer, never as a path handed to anything), and the renderer-to-main
-  boundary (named channels, validated payloads). The security baseline in
+  never code), an untrusted custom horizon PNG/WebP data URL (`skylineImage`,
+  validated as PNG/WebP base64 within 750,000 characters and decoded in the
+  renderer via canvas/GL texture with no filesystem paths sent over IPC), and
+  the renderer-to-main boundary (named channels, shared `normalisePreset`
+  payload validation in `desktop/main.js`). The security baseline in
   `AGENTS.md` still applies in full; most of it is simply not reachable here,
   and that is itself worth keeping true.
 
@@ -452,14 +454,14 @@ argues with the way the product is cheap.
 
 **The geometry.** Sampling noise by azimuth and elevation is the obvious
 approach and looks wrong at once: the features stay the same size all the way
-up, so the sky reads as a wall with a texture on it. Instead each layer is a
-horizontal plane at a height, the view ray is intersected with it, and the
-noise is sampled where it lands. Features then shrink and crowd towards the
-horizon, and three layers at different heights slide past each other at rates
-their heights decide - which is the parallax US-030 asks for, out of one
-divide. Near the horizon the ray turns parallel to the plane and the
-intersection runs away, so the sample fades out over the last stretch; real
-cloudscapes merge into haze there for the same reason.
+up, so the sky reads as a wall with a texture on it. Instead each layer is
+intersected against a curved spherical atmospheric shell above Earth
+(`earthR = 6371e3`), so layers shrink realistically toward the horizon, wrap
+around it cleanly, and fade smoothly into distant air over `dir.y` clarity
+rather than clipping horizontally at a flat tangent plane. Three layers at
+7000, 2600 and 1200 metres differentiate by altitude morphology — wispy
+wind-sheared cirrus at 7000 m versus fuller cumulus tufts below — and slide
+past each other at rates their heights decide.
 
 **The motion, and a correction made on 2026-11-12.** The field does two
 things over time: it is carried by the wind, and it evolves, which is the noise's
@@ -531,12 +533,13 @@ the last at the moment it arrives; without that the clouds would jump hourly.
 
 **The lighting is not a rule about sunrises.** The clouds are lit by the sun's
 own transmittance - the same value the sun and moon discs are drawn with -
-which is already reddened by the long path through the atmosphere at a low sun.
+which is already reddened by the long path through the atmosphere at a low sun,
+and after dusk receive cool moonlight scattering scaled by lunar phase (`uMoonLit`).
 A cloud lit edge-on at dawn therefore comes out the colour dawn is, with no
 special case anywhere. Forward scattering through a Henyey-Greenstein phase
-term gives the bright edge towards the sun; a single exponential stands in for
-self-shadowing, because a second ray march would roughly triple the pass for a
-difference invisible against a sky.
+term gives the bright edge towards the sun; one directional density sample
+toward the sun/moon stands in for self-shadowing (`1-tap` optical thickness)
+with ambient sky bounce filling the shaded underside.
 
 **Compositing without a second target.** A pass cannot sample the texture it
 draws into, so the obvious version - read the sky, mix, write - needs another
@@ -797,6 +800,34 @@ what fixed it was several things at once, all in `SKYLINE_FRAG`:
 - **It is periodic.** The building index is taken modulo the number of slots, so
   the city is the same all the way round. The earlier versions had a seam where
   the hash restarted; a test compares one full turn apart.
+- **3D perspective roofs and waterfront reflection.** `evalCity` offsets rooftops
+  with 3D eaves/side-return perspective (`depthOff`) and draws a seawall and
+  periodic shimmering river below `elevation = 0` that mirrors sunlit sky,
+  skyline glow and city windows at low grazing angles.
+- **Weather fog coupling.** `WEATHER_FRAG` evaluates city glow continuously
+  across `elevation = 0` so low fog blooms naturally over lit waterfront districts
+  without a hard horizon seam.
+
+### Mountains, treeline, and custom PNG horizons
+
+- **2.5D polar mountains (`evalMountains`).** Three mountain depth ranges derive
+  ridge slopes in periodic azimuth/polar coordinates (`spur`/`couloir` creases)
+  so ridge faces light by solar azimuth and moonlight, transition cleanly to snow
+  above a timberline, collect valley mist between ridges, and sit above a calm
+  reflective alpine lake.
+- **Multi-layer organic treeline (`evalTrees`).** Overlapping spruce and
+  broadleaf crowns silhouette against sky/twilight/moonlight with warm golden
+  backlit rim glow above rolling mossy meadow foreground terrain (`lo = -1000.0`
+  prevents horizon sub-pixel sky cracks).
+- **Custom transparent PNG/WebP silhouettes (`skyline: "custom"`).** The user
+  uploads an image in the editor (`app/ui/horizon-image.js`), validated and stored
+  as a base64 PNG/WebP data URL (`<= 750_000` chars) on `preset.skylineImage`
+  (excluded from compact share codes). Both preview and wallpaper hosts upload
+  the RGBA bitmap via `engine.setHorizonPixels` into `uCustomHorizon`; the
+  shader preserves sky pixels via alpha, lights silhouettes in linear light from
+  sun/sky/moonlight and distance haze, and illuminates warm RGB accent pixels
+  after dusk via `uLights`. All `Preset` fields are validated in `desktop/main.js`
+  through shared `normalisePreset` before pushing config to wallpaper surfaces.
 
 Cost: the shader is about five times the work per pixel of the old one, over
 the bottom quarter of the frame only (the rest returns on the first test), once

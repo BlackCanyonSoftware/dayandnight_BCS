@@ -38,12 +38,21 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Share a look as a code.** A short string you can paste into a message,
   carrying everything about how a sky looks and nothing about where you are -
   so somebody else's code changes your colours and leaves your sunrise alone.
-- **A horizon.** Mountains, a city or a treeline standing between you and the
-  sky, instead of a clean edge. They are drawn rather than photographed, so
-  there is not a library of six - there is a seed, and every number in it is a
-  different ridgeline. A city's windows come on through dusk a few at a time
-  and some are still on at three in the morning; a far mountain range goes pale
-  and takes the colour of whatever the sky is doing behind it.
+- **A horizon with realistic terrain, reflections, and custom PNGs (US-032).**
+  Built-in landscapes now include a 3D-perspectived city skyline with detailed
+  stone/brick/glass facades behind a seawall and shimmering waterfront river;
+  three 2.5D sunlit mountain ranges with snowcaps, valley mist, and an alpine
+  lake reflection; and a multi-layer spruce and broadleaf treeline over meadow
+  terrain with backlit rim glow. You can also choose **Custom PNG** in the
+  **Horizon** panel to upload your own transparent-sky silhouette PNG or WebP,
+  which dims into night, picks up haze and moonlight, and lights up any warm
+  window accents after dark.
+- **Richer sky, clouds, Moon, and stars.** Cloud layers now follow a curved
+  atmosphere toward the horizon, separate high wispy cirrus from lower cumulus
+  clouds, cast directional self-shadows away from the sun and moon, and scatter
+  moonlight on clear and cloudy nights. The Moon displays subtle lunar maria and
+  dark-side earthshine, and stars fade and redden realistically near the horizon
+  through airmass extinction.
 - **Clouds.** Three layers of them, drifting at their own speeds and lit by
   the real sun - so they turn gold from underneath at sunrise, flatten out at
   midday, and go blue-grey as the light leaves. They thin towards the horizon
@@ -110,6 +119,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Wallpaper surfaces now receive every look setting, not only exposure.** The
+  desktop shell's IPC config validator previously forwarded only `exposure` to
+  the wallpaper windows; it now shares `normalisePreset` with the editor so
+  skyline styles, custom horizon PNGs, clouds, weather, stars, and grading all
+  stay in sync with the editor preview.
 - **The night sky now moves in the live wallpaper.** Since the first version the
   wallpaper drew one night sky and then stood still until morning: the stars did
   not turn, the moon did not climb and the stars did not twinkle, because after

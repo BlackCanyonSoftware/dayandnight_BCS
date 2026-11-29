@@ -5,23 +5,35 @@ session with no memory of this one. Newest session first.
 
 ## Current state
 
-**Milestones 0, 1 and 2 are done. Milestones 3 and 4 - the clouds and the
-horizon - are built and unmeasured, and parts of Milestone 5 are in: share
-codes, and the accessibility audit NFR-6 has always asked for.** The application runs, puts a computed sky on
-the Windows desktop behind the icons on every screen, and the sky is the real
-one: scattering for its colour, Meeus astronomy for the sun and moon, stars
-turning at the sidereal rate, and a grade over the top.
+**Milestones 0, 1, 2, 3, and 4 are done headless (GPU and desktop windows
+unmeasured/unrun on this revision), and parts of Milestone 5 are in: share
+codes, the accessibility audit NFR-6 has always asked for, the guide, and the
+welcome card.** The application computes the real sky from the clock and place:
+Rayleigh/Mie scattering, Meeus astronomy for sun and moon with lunar maria and
+moonlight scatter, sidereal stars with airmass extinction, curved-shell
+volumetric clouds with cirrus/cumulus morphology and directional
+self-shadowing, a 3D perspective city with waterfront river reflection, 2.5D
+polar mountains with snow/timberline/alpine lake reflection, an overlapping
+treeline over meadow terrain, custom PNG/WebP horizon silhouettes, and a grade
+over the top.
 
 - **Branch:** `main`
 - **Remote:** `origin` is `github.com/BlackCanyonSoftware/dayandnight_BCS`,
   public. The owner pushes; commits wait locally until they do.
 - **Tier:** MVP
-- **Checks:** lint, format and typecheck clean; **168 unit and 45 browser
-  tests**, all passing on 2026-11-12. `npm run build` was last run green on
-  2026-11-06, including `check-bundle.js` with its nine legal documents, and
-  `npm audit --audit-level=high` is clean (it was not before Electron 44.10.2).
-  **CI has passed on every push since 2026-11-04**; before that it had never
-  passed, for the reasons in the 2026-11-03 session entry.
+- **Checks:** `npm run lint`, `npm run format:check`, `npm run typecheck`
+  (`strict` + `checkJs`), and `npm run test:unit` (**271/271 unit tests**) pass on
+  the current HEAD. On Playwright (`npx playwright test --workers=2`): 78/79
+  passed prior to the `ui/thumbnails.js` deferral fix (`#76` timed out at 30 s
+  under SwiftShader boot contention), `5/5` targeted heavy tests including `#76`
+  passed after the fix, and the final full 79-test re-run reached `36/79`
+  passing before being stopped early at the owner's request (re-run
+  `npx playwright test --config playwright.config.mjs --workers=2` to observe all
+  79 complete). `npm run build`, `npm run test:desktop`,
+  `node tools/measure-cost.js`, and `node tools/verify-package.js` were **not
+  run** on this revision (the latter three open windows on the owner's desktop
+  and require permission). Last desktop/package measurement was on 2026-11-04
+  (`0.44 %` of one core).
 - **The 12 desktop tests and `node tools/verify-package.js` pass**, run on
   2026-11-04 - the first time since 2026-10-24, and so the first time against
   the clouds, the horizon, Electron 44.10.2 and the two typefaces. The
@@ -111,10 +123,11 @@ Two things to know before changing any of it:
    deliver the real events and count the surface's render-loop ticks.
 5. **The three-monitor criteria**, which need a third monitor: one continuous
    sky with no seam by screenshot, and NFR-1 re-measured with three active.
-6. Then what is left of Milestone 4 - the user's own PNG as a horizon, which
-   is the half of US-032 the computed library does not cover - and Milestone 5,
-   which wants the guide, the FAQ and the first-run welcome. All three are
-   writing rather than engineering.
+6. ~~Then what is left of Milestone 4 - the user's own PNG as a horizon.~~ **Done**
+   (`skyline: "custom"` + `preset.skylineImage`, uploaded in the Horizon panel,
+   shared cleanly with desktop surfaces via `desktop/main.js` `normalisePreset`).
+   What remains of Milestone 5 is any additional polish/FAQ expansion requested
+   before release.
 
 ### Older, still open
 
@@ -185,6 +198,43 @@ not the session, and not a different command. This was got wrong repeatedly on
 its browser tests are headless.
 
 ## Session log
+
+### 2026-11-29 - realistic terrain/water reflections, clouds, lunar detail, and custom horizon PNGs
+
+Four vertical slices landed locally on `main` to lift landscape, sky, and night
+realism while fixing desktop wallpaper preset forwarding:
+
+- **City skyline & river (`evalCity`, `WEATHER_FRAG`):** added 3D rooftop/eaves
+  perspective, richer architectural facade detail, a waterfront seawall and
+  shimmering periodic river reflection below `elevation = 0`, and continuous
+  cross-horizon weather fog bloom.
+- **Mountains & treeline (`evalMountains`, `evalTrees`):** replaced flat ridges
+  and comb trees with 3 depth mountain ranges shaded by polar slope normals,
+  snowfields above timberline, valley mist, a calm reflective alpine lake,
+  multi-layer ragged spruce/broadleaf crowns with warm rim glow, and rolling
+  meadow groundscape (fixing sub-pixel horizon seams with `lo = -1000.0`).
+- **Sky, clouds, moon & stars (`CLOUD_FRAG`, `BODY_FRAG`, `STAR_FRAG`):** moved
+  clouds to curved spherical shells that taper cleanly at `0°`, differentiated
+  high wind-sheared cirrus vs lower cumulus clouds with 1-tap directional
+  sun/moon self-shadowing, added lunar basaltic maria and crescent earthshine,
+  lit night clouds and horizons from moonlight, and added Kasten-Young airmass
+  extinction and low-elevation reddening on stars.
+- **Custom horizon PNGs (`US-032`) & desktop preset sync:** added
+  `skyline: "custom"`, validated `skylineImage` PNG/WebP data URLs (`<= 750_000`
+  chars), GL RGBA upload (`setHorizonPixels` -> `uCustomHorizon`), editor UI
+  upload/clear controls (`app/ui/horizon-image.js`, `app/index.html`,
+  `app/ui/index.js`), and shared `normalisePreset` validation in `desktop/main.js`
+  (previously only `exposure` reached wallpaper windows). Also deferred look
+  thumbnail compilation until after the first preview frame renders.
+
+**Not run / interrupted:** `npm run desktop`, `npm run test:desktop`,
+`node tools/measure-cost.js`, and `node tools/verify-package.js` (all open
+windows on the user's machine), plus real GPU performance/visual tuning on a
+non-SwiftShader GPU. The final full 79-test Playwright run after
+`ui/thumbnails.js` and doc edits reached `36/79` passing before cancellation at
+the owner's request; focused verification after `ui/thumbnails.js` passed `5/5`
+(including `#76` `while the forecast is in use`) and the earlier Slice 4
+focused run passed `4/4`.
 
 ### 2026-11-17 (and again) - the city, properly
 
