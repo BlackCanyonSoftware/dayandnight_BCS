@@ -213,6 +213,20 @@ void main() {
 
   vec3 radiance = skyRadiance(elevation, fromSun);
 
+  // Antisolar Earth's shadow and Belt of Venus during twilight (confined below
+  // 0° solar altitude so daylight/sunrise references remain unchanged).
+  if (elevation >= -1.2 && uSunAltitude < 0.0) {
+    float antiSun = smoothstep(75.0, 155.0, fromSun);
+    float twiWin = smoothstep(0.0, -1.5, uSunAltitude) * smoothstep(-8.2, -3.2, uSunAltitude);
+    float shadowElev = max(0.5, (-uSunAltitude) * 1.8 + 0.8);
+    float inShadow = smoothstep(shadowElev + 2.5, max(shadowElev - 3.5, 0.0), elevation);
+    float dBelt = (elevation - shadowElev) / 4.2;
+    float belt = exp(-(dBelt * dBelt));
+    float shadowScale = 1.0 - smoothstep(0.0, -1.2, elevation);
+    radiance *= mix(vec3(1.0), vec3(0.76, 0.84, 1.06), inShadow * antiSun * twiWin * 0.65 * shadowScale);
+    radiance *= mix(vec3(1.0), vec3(1.26, 0.90, 1.02), belt * antiSun * twiWin * 0.72 * shadowScale);
+  }
+
   // Below the horizon there is ground, and the model has none: a view ray
   // that meets the Earth carries only the short column of air in front of it,
   // which is nearly nothing, so without this the bottom of the picture is a
@@ -901,8 +915,11 @@ void main() {
   // bright while sculpting puffy undersides with 3D relief.
   float lit = exp(-depth * 1.1);
   float directShade = mix(1.22, 0.45, shade);
+  float lowSun = smoothstep(-3.0, 2.0, uSunAltitude) * smoothstep(28.0, 6.0, uSunAltitude);
+  float fringe = smoothstep(0.04, 0.34, depth) * smoothstep(1.35, 0.28, depth);
+  float rimBoost = 0.42 * lowSun * fringe * (1.0 - 0.65 * shade);
 
-  vec3 sunlit = uSunColour * (forward + 0.22) * lit * directShade;
+  vec3 sunlit = uSunColour * (forward * (1.0 + rimBoost) + 0.22) * lit * directShade;
   vec3 moonlit = uMoonColour * (moonFwd + 0.26) * lit * mix(1.15, 0.55, shade);
   vec3 ambient = uAmbient * (0.42 + 0.58 * lit * mix(1.0, 0.65, shade));
   vec3 cloud = sunlit + moonlit + ambient;
@@ -1869,35 +1886,71 @@ void main() {
       outColour = vec4(0.0, 0.0, 0.0, 1.0);
       return;
     }
+    float sunUp = smoothstep(-1.5, 4.0, uSunAltitude);
+    float moonUp = smoothstep(-1.0, 4.0, uMoonAltitude);
+    vec3 direct = uAmbient * 0.65
+                + uSunColour * 0.16 * max(sin(uSunAltitude * RADIANS), 0.12) * sunUp
+                + uMoonColour * 0.20 * moonUp;
+    float fromSun = abs(wrap180(azimuth - uSunAzimuth)) / 180.0;
+    vec3 air = mix(uHazeAway, uHazeToSun, pow(clamp(1.0 - fromSun, 1e-6, 1.0), 1.35));
+
+    if (elevation < -0.14) {
+      float waterY = max(-(elevation + 0.14), 0.015);
+      float dist = 1.0 / max(waterY * RADIANS, 0.0025);
+      float azRad = azimuth * RADIANS;
+      vec2 dirXZ = vec2(cos(azRad), sin(azRad));
+      vec2 acrossXZ = vec2(-dirXZ.y, dirXZ.x);
+      vec2 grad = waterWave(dirXZ * dist * 0.22, dist);
+      vec2 wave = vec2(dot(grad, acrossXZ), dot(grad, dirXZ));
+      float reflElev = max(0.06, waterY + wave.y * 0.55);
+      float reflAzimuth = azimuth + wave.x * 0.38;
+      float reflV = clamp(1.0 - reflElev / max(uHeight, 0.01), 0.0, 1.0);
+      vec4 texR = reflElev <= uHeight
+        ? texture(uCustomHorizon, vec2(reflAzimuth / 360.0, reflV))
+        : vec4(0.0);
+
+      vec3 rLin = pow(max(texR.rgb, vec3(1e-5)), vec3(2.2));
+      vec3 silR = mix(
+        rLin * 0.42 * direct,
+        air * 0.62,
+        mix(0.06, 0.22, clamp(reflElev / max(uHeight, 0.2), 0.0, 1.0))
+      );
+      if (uLights > 0.0) {
+        float rWarm = smoothstep(0.45, 0.85, rLin.r) * smoothstep(0.04, 0.38, rLin.r - rLin.b * 0.85);
+        float rBright = smoothstep(0.75, 0.96, dot(rLin, vec3(0.2126, 0.7152, 0.0722)));
+        silR += vec3(1.6e-4, 1.15e-4, 0.55e-4) * rLin * max(rWarm, rBright) * uLights * 0.75;
+      }
+      float ce = cos(reflElev * RADIANS);
+      vec3 reflDir = vec3(ce * sin(reflAzimuth * RADIANS), sin(reflElev * RADIANS), ce * cos(reflAzimuth * RADIANS));
+      vec3 skyR = air * 0.76
+                + waterGlint(reflDir, uSunAltitude, uSunAzimuth, uSunColour, 200.0)
+                + waterGlint(reflDir, uMoonAltitude, uMoonAzimuth, uMoonColour, 160.0);
+      vec3 refl = mix(skyR, silR, texR.a * 0.88);
+      float fBase = clamp(1.0 - waterY / 32.0, 0.0, 1.0);
+      float fresnel = 0.06 + 0.86 * (fBase * fBase * fBase * fBase);
+      vec3 deepWater = uAmbient * 0.035 + vec3(0.003, 0.007, 0.011) * max(uAmbient.b, 1e-6);
+      float shoreAO = mix(0.50, 1.0, smoothstep(-0.14, -0.65, elevation));
+      outColour = vec4(mix(deepWater, refl, fresnel) * shoreAO, 0.0);
+      return;
+    }
+
     float v = clamp(1.0 - elevation / max(uHeight, 0.01), 0.0, 1.0);
     vec4 tex = texture(uCustomHorizon, vec2(az, v));
     float topFade = clamp((uHeight - elevation) / pxElev + 0.5, 0.0, 1.0);
-    float cov = elevation >= 0.0
-      ? tex.a * topFade
-      : max(tex.a, smoothstep(0.0, -0.45, elevation));
+    float bank = boxCover(elevation, -0.14, 0.0, pxElev);
+    float cov = elevation >= 0.0 ? tex.a * topFade : max(tex.a, bank);
     if (cov <= 0.002) {
       outColour = vec4(0.0, 0.0, 0.0, 1.0);
       return;
     }
 
     vec3 rawLin = pow(max(tex.rgb, vec3(1e-5)), vec3(2.2));
-    vec3 albedo = rawLin * 0.42;
-    float sunUp = smoothstep(-1.5, 4.0, uSunAltitude);
-    float moonUp = smoothstep(-1.0, 4.0, uMoonAltitude);
-    vec3 direct = uAmbient * 0.65
-                + uSunColour * 0.16 * max(sin(uSunAltitude * RADIANS), 0.12) * sunUp
-                + uMoonColour * 0.20 * moonUp;
-    vec3 lit = albedo * direct;
-
-    if (elevation < 0.0) {
-      vec3 groundFloor = uAmbient * 0.045;
-      lit = mix(groundFloor, lit * mix(0.42, 1.0, exp(elevation * 0.24)), tex.a);
-    }
-
-    float fromSun = abs(wrap180(azimuth - uSunAzimuth)) / 180.0;
-    vec3 air = mix(uHazeAway, uHazeToSun, pow(clamp(1.0 - fromSun, 1e-6, 1.0), 1.35));
+    vec3 lit = rawLin * 0.42 * direct;
     float upper = clamp(elevation / max(uHeight, 0.2), 0.0, 1.0);
     lit = mix(lit, air * 0.62, mix(0.06, 0.22, upper));
+    if (elevation < 0.0) {
+      lit = mix(uAmbient * 0.05, lit, tex.a * 0.6);
+    }
 
     if (uLights > 0.0 && elevation >= 0.0) {
       float warmSpot = smoothstep(0.45, 0.85, rawLin.r) * smoothstep(0.04, 0.38, rawLin.r - rawLin.b * 0.85);

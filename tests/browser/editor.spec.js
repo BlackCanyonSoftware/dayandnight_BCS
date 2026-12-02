@@ -4919,6 +4919,150 @@ test("real bright stars and Orion appear in their astronomical sky positions wit
   ).toBeGreaterThan(result.rigel.warmth * 1.15);
 });
 
+test("antisolar twilight shows Belt of Venus above Earth's shadow and custom PNG horizons reflect in water", async ({
+  page
+}) => {
+  const result = await page.evaluate(async () => {
+    const { DayNightEngine, defaultPreset, sunPosition } = await import("/engine/index.js");
+
+    const W = 480;
+    const H = 270;
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const gl = canvas.getContext("webgl2", { antialias: false, preserveDrawingBuffer: true });
+    const engine = new DayNightEngine(gl);
+    const place = { lat: 39.74, lon: -104.99 };
+
+    // Find civil twilight (-3.2° sun altitude) in June at Denver.
+    let dusk = Date.UTC(2026, 5, 22, 2, 48);
+    let sun = sunPosition(dusk, place);
+    for (let m = -25; m <= 25; m += 1) {
+      const probeT = Date.UTC(2026, 5, 22, 2, 48) + m * 60_000;
+      const p = sunPosition(probeT, place);
+      if (Math.abs(p.altitude + 3.0) < Math.abs(sun.altitude + 3.0)) {
+        dusk = probeT;
+        sun = p;
+      }
+    }
+
+    // Face opposite the setting sun (antisolar point).
+    const antiBearing = (sun.azimuth + 180) % 360;
+    engine.setPreset({
+      ...defaultPreset(),
+      bearing: antiBearing,
+      horizon: 0.75,
+      fieldOfView: 90,
+      starBrightness: 0,
+      planets: 0,
+      cloudCover: 0
+    });
+    engine.render({
+      t: dusk,
+      place,
+      crop: { x: 0, y: 0, w: W, h: H },
+      span: { w: W, h: H },
+      pixelRatio: 1
+    });
+    const skyPx = new Uint8Array(W * H * 4);
+    gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, skyPx);
+
+    const bandRose = (fromRow, toRow) => {
+      let sum = 0;
+      let n = 0;
+      for (let row = fromRow; row < toRow; row += 1) {
+        const y = H - 1 - row;
+        const i = (y * W + Math.floor(W / 2)) * 4;
+        // Red minus green measures rose/pink Belt of Venus warmth against cooler steel shadow.
+        sum += skyPx[i] - skyPx[i + 1];
+        n += 1;
+      }
+      return sum / n;
+    };
+
+    const horizRow = Math.round(H * 0.75);
+    const shadowRose = bandRose(horizRow - 10, horizRow - 2);
+    const beltRose = bandRose(horizRow - 38, horizRow - 20);
+
+    // Custom PNG horizon: left half opaque tall dark spire, right half open sky down to 0°.
+    const TW = 64;
+    const TH = 32;
+    const rgba = new Uint8Array(TW * TH * 4);
+    for (let y = 0; y < TH; y += 1) {
+      for (let x = 0; x < TW; x += 1) {
+        if (x < TW / 2 && y >= 4) {
+          const i = (y * TW + x) * 4;
+          rgba[i] = 75;
+          rgba[i + 1] = 80;
+          rgba[i + 2] = 90;
+          rgba[i + 3] = 255;
+        }
+      }
+    }
+    engine.setHorizonPixels(TW, TH, rgba);
+    engine.setPreset({
+      ...defaultPreset(),
+      bearing: 180,
+      horizon: 0.62,
+      fieldOfView: 90,
+      skyline: "custom",
+      skylineHeight: 16,
+      cloudCover: 0,
+      planets: 0,
+      starBrightness: 0
+    });
+    engine.render({
+      t: Date.UTC(2026, 5, 21, 18, 0),
+      place,
+      crop: { x: 0, y: 0, w: W, h: H },
+      span: { w: W, h: H },
+      pixelRatio: 1
+    });
+    const reflPx = new Uint8Array(W * H * 4);
+    gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, reflPx);
+
+    const waterStats = (xFrom, xTo) => {
+      let sum = 0;
+      let minV = 255;
+      let maxV = 0;
+      let n = 0;
+      const yFrom = Math.round(H * 0.68);
+      const yTo = Math.round(H * 0.88);
+      for (let row = yFrom; row < yTo; row += 1) {
+        const y = H - 1 - row;
+        for (let x = xFrom; x < xTo; x += 2) {
+          const i = (y * W + x) * 4;
+          const luma = 0.2126 * reflPx[i] + 0.7152 * reflPx[i + 1] + 0.0722 * reflPx[i + 2];
+          sum += luma;
+          minV = Math.min(minV, luma);
+          maxV = Math.max(maxV, luma);
+          n += 1;
+        }
+      }
+      return { mean: sum / n, spread: maxV - minV };
+    };
+
+    const towerCol = waterStats(Math.round(W * 0.22), Math.round(W * 0.35));
+    const openCol = waterStats(Math.round(W * 0.65), Math.round(W * 0.78));
+
+    return { sunAlt: sun.altitude, shadowRose, beltRose, towerCol, openCol };
+  });
+
+  expect(result.sunAlt).toBeLessThan(-0.5);
+  expect(
+    result.beltRose,
+    "Belt of Venus should warm the band above Earth's shadow"
+  ).toBeGreaterThan(result.shadowRose + 3);
+  expect(
+    result.towerCol.mean,
+    "water beneath the opaque custom silhouette should reflect a darker image than open sky water"
+  ).toBeLessThan(result.openCol.mean * 0.88);
+  expect(
+    result.towerCol.spread,
+    "custom shoreline water reflection should ripple rather than stay flat"
+  ).toBeGreaterThan(4);
+});
+
 test("a first run is welcomed, once, and the guide is always in About", async ({ page }) => {
   // No settings file: the welcome card is up, with its three steps.
   await expect(page.locator("#welcome")).toBeVisible();
