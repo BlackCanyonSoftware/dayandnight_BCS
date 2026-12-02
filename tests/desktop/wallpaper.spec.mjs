@@ -372,3 +372,57 @@ test("the About panel can read the documents the build ships", async () => {
   const nothing = await editor.evaluate(() => window.dayAndNight.readLegal("../../package.json"));
   expect(nothing).toBe(null);
 });
+
+test("full preset settings including custom horizon PNG reach the wallpaper surface", async () => {
+  test.skip(process.platform !== "win32", "the desktop host is Windows-only");
+
+  // Push a full authored preset through the editor API (which pushes runtime
+  // config over IPC without overwriting the owner's saved settings file on disk).
+  const pushedImage = await editor.evaluate(() => {
+    const c = document.createElement("canvas");
+    c.width = 64;
+    c.height = 32;
+    const ctx = c.getContext("2d");
+    ctx.clearRect(0, 0, 64, 32);
+    ctx.fillStyle = "rgba(80, 90, 105, 1)";
+    ctx.fillRect(0, 16, 64, 16);
+    const dataUrl = c.toDataURL("image/png");
+
+    const doc = window.DayAndNight.document();
+    doc.cfg.preset.skyline = "custom";
+    doc.cfg.preset.skylineImage = dataUrl;
+    doc.cfg.preset.skylineHeight = 14;
+    doc.cfg.preset.cloudCover = 0.55;
+    doc.cfg.preset.exposure = 1.25;
+    window.DayAndNight.apply(doc);
+    return dataUrl;
+  });
+
+  const surface = await startWallpaper();
+  const initial = await surface.evaluate(() => window.wallpaper.getInitial());
+
+  expect(initial.preset.skyline).toBe("custom");
+  expect(initial.preset.skylineImage).toBe(pushedImage);
+  expect(initial.preset.skylineHeight).toBe(14);
+  expect(initial.preset.cloudCover).toBeCloseTo(0.55, 5);
+  expect(initial.preset.exposure).toBeCloseTo(1.25, 5);
+
+  // Confirm the surface renders with the pushed custom horizon preset without error.
+  const pixel = await surface.evaluate(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const canvas = document.getElementById("surface");
+    const gl = canvas.getContext("webgl2");
+    const data = new Uint8Array(4);
+    gl.readPixels(
+      Math.floor(gl.drawingBufferWidth / 2),
+      Math.floor(gl.drawingBufferHeight / 2),
+      1,
+      1,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      data
+    );
+    return Array.from(data);
+  });
+  expect(pixel[3]).toBe(255);
+});
