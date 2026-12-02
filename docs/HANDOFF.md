@@ -24,22 +24,26 @@ with shoreline water reflections, and a grade over the top.
   public. The owner pushes; commits wait locally until they do.
 - **Tier:** MVP
 - **Checks:** `npm run lint`, `npm run format:check`, `npm run typecheck`
-  (`strict` + `checkJs`), `npm run test:unit` (**274/274**), and Playwright
-  headless browser tests (**81/81** via `--workers=1`) pass on the current
-  HEAD. On desktop (`npm run test:desktop`, 13 tests, run 2026-11-29):
-  **10/13 passed** including `#13` verifying full `Preset` + custom horizon PNG
-  sync to wallpaper surfaces; `#5` (`workerw` check -> `fallback`) and `#8`/`#9`
-  (lock/suspend resume -> still paused) failed because `node tools/probe-host.js`
-  reports `WorkerW available: false` (`Progman not found; is Explorer running?`,
-  as `explorer.exe` is not running in this session) and `user notification state: busy`
-  (re-pausing `PauseWatcher` on its 2 s poll). On packaging (run 2026-12-01):
-  `npm run build` succeeded (`dist/dayandnight-0.1.0-win-x64.exe` + 9 legal docs
-  - unpacked `koffi.node`), and `node tools/verify-package.js` passed **12/13**
-    assertions (`Day and Night.exe`, custom `dayandnight://` scheme, WebGL frame,
-    EULA IPC read, 2-screen 3-window launch), failing only the `workerw` host
-    assertion for the same missing-Explorer session reason. `node tools/measure-cost.js`
-    remains unrun on this revision (`user notification state: busy`); last desktop
-    CPU measurement was on 2026-11-04 (`0.44 %` of one core).
+  (`strict` + `checkJs`), and `npm run test:unit` (**274/274**) pass on the
+  current revision. On commit `a9df392` (code unchanged since, only docs
+  updated), Playwright headless browser tests passed **81/81** (`--workers=1`),
+  and real `Default`-desktop checks (run 2026-12-02) passed across the board:
+  `node tools/probe-host.js` reported `WorkerW available: true` and
+  `user notification state: normal`, `npm run test:desktop` passed **13/13**
+  (`26.1s`), `npm run build` produced `dist/dayandnight-0.1.0-win-x64.exe`, and
+  `node tools/verify-package.js` passed **13/13** checks (`=== the packaged build works ===`,
+  `host: workerw`, `2 screen(s)`, `3 window(s)`). Note that running the same
+  desktop/package commands from an isolated agent desktop session without
+  Explorer falls back (`WorkerW available: false`, `busy`). On NFR-1 cost
+  (`node tools/measure-cost.js --shipped 60` on `a9df392`, 2026-12-02 at
+  00:22 AM nighttime on `AMD Ryzen 5 3600`, 2 screens): **verdict was
+  `UNRELIABLE - re-run`** (`3.02 %core` median across `[3.70, 3.16, 3.02, 2.42, 1.58]`,
+  `spread 2.12`, `479 MB` / `5 proc` for `shipped: 20 fps, closed, clouds`, and
+  `3.52 %core` / `5.36 %core` for hidden `clear` / `clouds`). Besides background
+  load (`spread > 2.0`), nighttime (`sun.altitude < -4`) hits
+  `TWINKLE_STEPS_PER_SECOND = 4` in `app/engine/signature.js`, redrawing both
+  monitors 4 times/s even on clear sky; needs an idle re-run (and daytime
+  comparison against the last clean 2026-11-04 reading of `0.44 %` of one core).
 - **The 12 desktop tests and `node tools/verify-package.js` pass**, run on
   2026-11-04 - the first time since 2026-10-24, and so the first time against
   the clouds, the horizon, Electron 44.10.2 and the two typefaces. The
@@ -226,9 +230,29 @@ installer package:
   `AMD Radeon RX 5700 XT`.
 - **Packaging (`npm run build`, `node tools/verify-package.js`):** built NSIS
   installer `dist/dayandnight-0.1.0-win-x64.exe` with all 9 legal docs and
-  unpacked `koffi.node` (0 errors); `verify-package.js` passed 12/13 checks,
-  with only `workerw` falling back because `explorer.exe` is not running in this
-  session (`Get-Process explorer` empty; `Progman not found` / `busy`).
+  unpacked `koffi.node` (0 errors); in the isolated agent session,
+  `verify-package.js` passed 12/13 checks with only `workerw` falling back
+  because `explorer.exe` is not running there.
+- **Default-desktop verification (2026-12-02, commit `a9df392`):** run directly
+  on the live `Default` Windows desktop (`probe-host.js`: `WorkerW available: true`,
+  `user notification state: normal`):
+  - `npm run test:desktop`: **13/13 passed** (`26.1s`).
+  - `node tools/verify-package.js`: **13/13 ok** (`=== the packaged build works ===`,
+    `host: workerw`, `2 screen(s)`, `3 window(s)`, `dayandnight://app/index.html`,
+    `sun at -78.5 deg, night`, all 4 license docs + EULA IPC read).
+  - `node tools/measure-cost.js --shipped 60` (`00:22 AM` nighttime, `AMD Ryzen 5 3600`,
+    2 screens): flagged **`UNRELIABLE - re-run`** (`shipped: 20 fps, closed, clouds`:
+    `3.02 %core` median across `[3.70, 3.16, 3.02, 2.42, 1.58]`, `spread 2.12`,
+    `479 MB`, `5 proc`; `20 fps, hidden, clear`: `3.52 %core`, `spread 2.07`,
+    `609 MB`, `6 proc`; `20 fps, hidden, clouds`: `5.36 %core`, `spread 2.19`,
+    `666 MB`, `6 proc`; `the clouds themselves`: `1.83 % of one core`). Two
+    factors explain the elevated/noisy numbers: background load pushed window
+    spread past the tool's noise threshold (decaying to `1.58 %core` by window 5),
+    and `00:22 AM` nighttime (`sun.altitude < -4`) activates
+    `TWINKLE_STEPS_PER_SECOND = 4` in `app/engine/signature.js`, forcing 4 Hz
+    redraws on both screens even when cloudy skies are absent (`clear`). Re-run on
+    an idle desktop (and compare daytime vs night) before treating NFR-1 or ADR
+    0007 as failed.
 
 ### 2026-11-29 - realistic terrain/water reflections, clouds, lunar detail, and custom horizon PNGs
 
