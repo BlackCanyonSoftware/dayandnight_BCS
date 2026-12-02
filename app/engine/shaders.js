@@ -140,7 +140,7 @@ const OUTPUT = /* glsl */ `
 // percent, which for a night sky is most of the picture.
 vec3 linearToSrgb(vec3 c) {
   vec3 lo = c * 12.92;
-  vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+  vec3 hi = 1.055 * pow(max(c, vec3(0.0031308)), vec3(1.0 / 2.4)) - 0.055;
   return mix(hi, lo, step(c, vec3(0.0031308)));
 }
 
@@ -596,7 +596,8 @@ void main() {
     float basin = smoothstep(0.42, 0.68, m1 * 0.72 + (1.0 - m2) * 0.28);
     float craters = 0.93 + 0.13 * moonFbm(p * 13.5 + vec2(8.3, 5.1), 2);
     // Keep maria basalt well above 0.58 linear so lit-area phase checks match exact geometry.
-    float mariaAlb = mix(1.0, 0.62, basin) * craters * mix(0.90, 1.0, pow(z, 0.20));
+    float rimCurve = pow(max(z, 1e-5), 0.20);
+    float mariaAlb = mix(1.0, 0.62, basin) * craters * mix(0.90, 1.0, rimCurve);
     discTint = mix(vec3(1.02, 1.00, 0.96), vec3(0.92, 0.95, 1.00), basin) * mariaAlb;
     earthshine = (disc - lit) * 0.022 * (0.45 + 0.55 * mariaAlb) * max(1.0 - max(uPhase, 0.0), 0.0);
   }
@@ -1165,7 +1166,7 @@ Building cityBuilding(
   float mid = pnoise(azf * 17.0, 17.0, seed + district * 2.0);
   float r1 = hash11(id * 7.31 + seed * 11.3);
   float tall = step(0.7, hash11(id * 13.9 + seed * 2.7)) * smoothstep(0.2, 0.55, core) * smoothstep(0.32, 0.78, used);
-  float nominal = (mix(0.05, 0.24, mid) + 0.32 * core) * (0.3 + 1.3 * pow(r1, 1.7))
+  float nominal = (mix(0.05, 0.24, mid) + 0.32 * core) * (0.3 + 1.3 * pow(max(r1, 1e-6), 1.7))
                 + tall * towers * (0.42 + 0.85 * hash11(id * 19.3 + seed * 1.7));
   float H = nominal * scale * uHeight;
 
@@ -1437,7 +1438,8 @@ vec3 cityShade(Building b, float layer, float elevation, float azimuth, float li
     // flashes, and only when the sun is as low as the part of the face being
     // looked at, which is why it is a sunrise and sunset thing.
     float away = wrap180(uSunAzimuth - (azimuth + 180.0 + 2.0 * yawDeg + paneJitAz * 0.5));
-    float glint = exp(-away * away / 40.0) * exp(-pow((uSunAltitude - elevation) / 7.0, 2.0));
+    float glintEl = (uSunAltitude - elevation) / 7.0;
+    float glint = exp(-away * away / 40.0) * exp(-(glintEl * glintEl));
     windowRad += uSunColour * 0.24 * glint * smoothstep(-1.0, 2.0, uSunAltitude);
   } else if (b.material < 1.5) {
     float t = hash11(b.id * 61.0 + seed);
@@ -1574,7 +1576,7 @@ vec3 waterGlint(vec3 reflDir, float bodyAlt, float bodyAz, vec3 bodyColour, floa
   if (bodyAlt < -1.5) return vec3(0.0);
   float cb = cos(bodyAlt * RADIANS);
   vec3 toBody = vec3(cb * sin(bodyAz * RADIANS), sin(bodyAlt * RADIANS), cb * cos(bodyAz * RADIANS));
-  float d = max(dot(reflDir, toBody), 0.0);
+  float d = clamp(dot(reflDir, toBody), 1e-6, 1.0);
   float tight = pow(d, spread);
   float broad = pow(d, spread * 0.14) * 0.12;
   return bodyColour * (tight * 0.45 + broad) * smoothstep(-1.5, 2.0, bodyAlt);
@@ -1600,7 +1602,7 @@ vec4 evalMountains(float az, float elevation, float azimuth, float pxElev, bool 
   vec3 mDir = vec3(cos(mAlR) * sin(mAzR), sin(mAlR), cos(mAlR) * cos(mAzR));
 
   float fromSun = abs(wrap180(azimuth - uSunAzimuth)) / 180.0;
-  vec3 air = mix(uHazeAway, uHazeToSun, pow(clamp(1.0 - fromSun, 0.0, 1.0), 1.35));
+  vec3 air = mix(uHazeAway, uHazeToSun, pow(clamp(1.0 - fromSun, 1e-6, 1.0), 1.35));
 
   for (int layer = 2; layer >= 0; layer--) {
     float l = float(layer);
@@ -1610,10 +1612,10 @@ vec4 evalMountains(float az, float elevation, float azimuth, float pxElev, bool 
     vec2 r = periodicRidges(az, per, seed, oct);
 
     float h = layer == 0
-      ? 0.44 + 0.56 * pow(r.x, 1.35)
+      ? 0.44 + 0.56 * pow(max(r.x, 1e-6), 1.35)
       : layer == 1
-        ? 0.18 + 0.80 * pow(r.x, 1.55)
-        : 0.04 + 0.65 * pow(r.x, 1.72);
+        ? 0.18 + 0.80 * pow(max(r.x, 1e-6), 1.55)
+        : 0.04 + 0.65 * pow(max(r.x, 1e-6), 1.72);
     float top = h * uHeight;
     float cover = boxCover(elevation, -1000.0, top, pxElev);
     if (cover <= 0.0) continue;
@@ -1637,7 +1639,8 @@ vec4 evalMountains(float az, float elevation, float azimuth, float pxElev, bool 
     vec3 N = normalize(right * nx + vec3(0.0, ny, 0.0) - toH * max(nz, 0.35));
 
     float ndotl = max(dot(N, sunDir), 0.0) * smoothstep(-2.0, 2.5, uSunAltitude);
-    float behindSun = pow(max(dot(toH, sunDir), 0.0), 3.0) * smoothstep(-3.0, 12.0, uSunAltitude);
+    float sunRimCos = max(dot(toH, sunDir), 0.0);
+    float behindSun = sunRimCos * sunRimCos * sunRimCos * smoothstep(-3.0, 12.0, uSunAltitude);
     float rim = exp(-max(top - elevation, 0.0) / max(pxElev * 2.5, 0.04)) * behindSun * 0.45;
     float mNdotl = max(dot(N, mDir), 0.0) * smoothstep(-1.0, 4.0, uMoonAltitude);
 
@@ -1656,7 +1659,7 @@ vec4 evalMountains(float az, float elevation, float azimuth, float pxElev, bool 
 
     vec3 skyUp = uAmbient * mix(0.18, 0.32, N.y);
     vec3 sunLit = uSunColour * (0.20 * ndotl + rim);
-    vec3 moonLit = uMoonColour * (0.04 + 0.75 * mNdotl);
+    vec3 moonLit = uMoonColour * (0.02 + 0.20 * mNdotl);
     vec3 lit = albedo * (skyUp + sunLit + moonLit);
 
     float hazeAmt = layer == 0 ? 0.46 : layer == 1 ? 0.22 : 0.04;
@@ -1681,13 +1684,13 @@ vec4 evalTrees(float az, float elevation, float azimuth, float pxAzTurns, float 
   float opacity = 0.0;
 
   float fromSun = abs(wrap180(azimuth - uSunAzimuth)) / 180.0;
-  vec3 air = mix(uHazeAway, uHazeToSun, pow(clamp(1.0 - fromSun, 0.0, 1.0), 1.35));
+  vec3 air = mix(uHazeAway, uHazeToSun, pow(clamp(1.0 - fromSun, 1e-6, 1.0), 1.35));
   float sunSide = sin((uSunAzimuth - azimuth) * RADIANS);
   float fromViewer = -cos((uSunAzimuth - azimuth) * RADIANS) * cos(uSunAltitude * RADIANS);
   float sunUp = smoothstep(-1.5, 4.0, uSunAltitude);
   float moonUp = smoothstep(-1.0, 4.0, uMoonAltitude);
-  float backGlow = pow(max(cos((azimuth - uSunAzimuth) * RADIANS), 0.0), 3.0)
-                 * smoothstep(-3.0, 14.0, uSunAltitude);
+  float backSunCos = max(cos((azimuth - uSunAzimuth) * RADIANS), 0.0);
+  float backGlow = backSunCos * backSunCos * backSunCos * smoothstep(-3.0, 14.0, uSunAltitude);
 
   // Continuous global shrub/brush base under both tree belts (zero cell cuts).
   float brushTex = 0.72 + 0.56 * pnoise(az * 360.0 + elevation * 8.0, 360.0, uSeed + 9.3);
@@ -1719,7 +1722,7 @@ vec4 evalTrees(float az, float elevation, float azimuth, float pxAzTurns, float 
       float id = mod(j, slots);
 
       float ctr = j + 0.5 + (hash11(id * 5.13 + seed * 3.7) - 0.5) * 0.7;
-      float H = (0.36 + 0.64 * pow(hash11(id * 17.3 + seed), 0.72)) * scale * uHeight;
+      float H = (0.36 + 0.64 * pow(max(hash11(id * 17.3 + seed), 1e-6), 0.72)) * scale * uHeight;
       if (elevation > H * 1.12 + pxElev) continue;
 
       float rType = hash11(id * 11.7 + seed * 4.3);
@@ -1740,7 +1743,7 @@ vec4 evalTrees(float az, float elevation, float azimuth, float pxAzTurns, float 
         float whorls = 5.0 + floor(hash11(id * 41.3 + seed) * 4.0);
         float phase = fract(v * whorls);
         float bough = 0.72 + 0.32 * min(phase / 0.22, 1.0) * (1.0 - 0.72 * phase);
-        float halfW = (pow(max(1.0 - v, 0.0), 0.88) * bough + foliageJit * (0.35 + 0.65 * (1.0 - v)))
+        float halfW = (pow(max(1.0 - v, 1e-6), 0.88) * bough + foliageJit * (0.35 + 0.65 * (1.0 - v)))
                     * smoothstep(0.0, 0.05, 1.0 - v);
         halfW = max(halfW, 0.02);
         float distIn = (halfW - abs(dxNorm)) * halfSlot;
@@ -1794,7 +1797,7 @@ vec4 evalTrees(float az, float elevation, float azimuth, float pxAzTurns, float 
     vec3 lit = albedo * (
       uAmbient * (0.34 + 0.38 * upFactor)
       + uSunColour * 0.11 * litFactor * (0.45 + 0.65 * upFactor)
-      + uMoonColour * (0.04 + 0.48 * moonUp)
+      + uMoonColour * (0.02 + 0.14 * moonUp)
     );
     if (hasTree) {
       lit += uSunColour * vec3(0.06, 0.075, 0.022) * backGlow * smoothstep(0.25, 0.85, bestRelH) * smoothstep(0.35, 0.95, bestEdge);
@@ -1833,14 +1836,14 @@ vec3 evalMeadow(float azimuth, float elevation) {
   vec3 lit = albedo * (
     uAmbient * (0.40 + 0.25 * swell)
     + uSunColour * 0.14 * sunUp * slopeSun
-    + uMoonColour * (0.05 + 0.45 * moonUp)
+    + uMoonColour * (0.02 + 0.16 * moonUp)
   );
 
   float shoreAO = mix(0.45, 1.0, smoothstep(0.0, -0.45, elevation));
   lit *= shoreAO;
 
   float fromSun = abs(wrap180(azimuth - uSunAzimuth)) / 180.0;
-  vec3 air = mix(uHazeAway, uHazeToSun, pow(clamp(1.0 - fromSun, 0.0, 1.0), 1.35));
+  vec3 air = mix(uHazeAway, uHazeToSun, pow(clamp(1.0 - fromSun, 1e-6, 1.0), 1.35));
   float mist = 0.07 * exp(-groundY / 0.9);
   return mix(lit, air * 0.55, mist);
 }
@@ -1877,13 +1880,13 @@ void main() {
       return;
     }
 
-    vec3 rawLin = pow(max(tex.rgb, vec3(0.0)), vec3(2.2));
+    vec3 rawLin = pow(max(tex.rgb, vec3(1e-5)), vec3(2.2));
     vec3 albedo = rawLin * 0.42;
     float sunUp = smoothstep(-1.5, 4.0, uSunAltitude);
     float moonUp = smoothstep(-1.0, 4.0, uMoonAltitude);
     vec3 direct = uAmbient * 0.65
                 + uSunColour * 0.16 * max(sin(uSunAltitude * RADIANS), 0.12) * sunUp
-                + uMoonColour * 0.60 * moonUp;
+                + uMoonColour * 0.20 * moonUp;
     vec3 lit = albedo * direct;
 
     if (elevation < 0.0) {
@@ -1892,7 +1895,7 @@ void main() {
     }
 
     float fromSun = abs(wrap180(azimuth - uSunAzimuth)) / 180.0;
-    vec3 air = mix(uHazeAway, uHazeToSun, pow(clamp(1.0 - fromSun, 0.0, 1.0), 1.35));
+    vec3 air = mix(uHazeAway, uHazeToSun, pow(clamp(1.0 - fromSun, 1e-6, 1.0), 1.35));
     float upper = clamp(elevation / max(uHeight, 0.2), 0.0, 1.0);
     lit = mix(lit, air * 0.62, mix(0.06, 0.22, upper));
 
@@ -2000,9 +2003,9 @@ void main() {
 
   float reflAtten = uStyle == 2 ? 0.92 : 0.88;
   vec3 reflected = reflSky * (1.0 - fg.a * reflAtten) + fg.rgb * reflAtten;
-  float fresnel = uStyle == 2
-    ? 0.05 + 0.95 * pow(clamp(1.0 - waterY / 42.0, 0.0, 1.0), 4.0)
-    : 0.04 + 0.56 * pow(clamp(1.0 - waterY / 18.0, 0.0, 1.0), 4.0);
+  float fresnelBase = clamp(1.0 - waterY / (uStyle == 2 ? 42.0 : 18.0), 0.0, 1.0);
+  float fresnelPow = fresnelBase * fresnelBase * fresnelBase * fresnelBase;
+  float fresnel = uStyle == 2 ? 0.05 + 0.95 * fresnelPow : 0.04 + 0.56 * fresnelPow;
   vec3 deepWater = uStyle == 2
     ? uAmbient * 0.04 + vec3(0.004, 0.008, 0.012) * max(uAmbient.b, 1e-6)
     : uAmbient * 0.025 + vec3(0.002, 0.0065, 0.0095) * max(uAmbient.b, 1e-6);
@@ -2222,9 +2225,9 @@ vec3 linearToOklab(vec3 c) {
   float m = 0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b;
   float s = 0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b;
 
-  float l_ = sign(l) * pow(abs(l), 1.0 / 3.0);
-  float m_ = sign(m) * pow(abs(m), 1.0 / 3.0);
-  float s_ = sign(s) * pow(abs(s), 1.0 / 3.0);
+  float l_ = sign(l) * pow(max(abs(l), 1e-24), 1.0 / 3.0);
+  float m_ = sign(m) * pow(max(abs(m), 1e-24), 1.0 / 3.0);
+  float s_ = sign(s) * pow(max(abs(s), 1e-24), 1.0 / 3.0);
 
   return vec3(
     0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
