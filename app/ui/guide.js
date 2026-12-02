@@ -76,7 +76,7 @@ export const PANELS = [
   },
   {
     panel: "Stars",
-    text: "How bright the stars are, how large, how much they twinkle, and how much glow the night sky has of its own. The planets have their own slider, and they are real: where Venus, Mars, Jupiter, Saturn and Mercury actually are tonight. The stars are generated, with the right brightness mix and the right motion, but there is no Orion; a real catalogue is still to come."
+    text: "How bright the stars are, how large, how much they twinkle, and how much glow the night sky has of its own. The brightest stars and major constellations (Orion, the Big Dipper, Cassiopeia, the Southern Cross and more) sit at their real J2000 coordinates with their true colours, backed by fainter generated sky fields; and the planets have their own slider, showing where Venus, Mars, Jupiter, Saturn and Mercury actually are tonight."
   },
   {
     panel: "Screens",

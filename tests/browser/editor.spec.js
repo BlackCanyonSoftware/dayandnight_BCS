@@ -4807,6 +4807,118 @@ test("the planets are drawn where they really are, and the control scales or rem
   expect(result.louder.total).toBeGreaterThan(result.real.total);
 });
 
+test("real bright stars and Orion appear in their astronomical sky positions with true hues (US-005)", async ({
+  page
+}) => {
+  const result = await page.evaluate(async () => {
+    const { DayNightEngine, defaultPreset } = await import("/engine/index.js");
+    const { BRIGHT_STARS } = await import("/engine/astro/catalog.js");
+    const { equatorialToHorizontal } = await import("/engine/astro/coords.js");
+    const { localSiderealTime } = await import("/engine/astro/sidereal.js");
+    const { toJulianDay } = await import("/engine/astro/julian.js");
+    const { verticalDegrees } = await import("/engine/view.js");
+
+    const W = 640;
+    const H = 360;
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const gl = canvas.getContext("webgl2", { antialias: false, preserveDrawingBuffer: true });
+    const engine = new DayNightEngine(gl);
+
+    // Winter night in Denver (~8:30 PM local, Feb 15): Orion and Sirius stand high in the south.
+    const t = Date.UTC(2026, 1, 15, 3, 30);
+    const place = { lat: 39.74, lon: -104.99 };
+    const bearing = 180;
+    const preset = {
+      ...defaultPreset(),
+      bearing,
+      horizon: 0.92,
+      fieldOfView: 145,
+      starBrightness: 0.85,
+      starSize: 2.8,
+      twinkle: 0,
+      planets: 0,
+      airglow: 1e-6,
+      cloudCover: 0
+    };
+
+    engine.setPreset(preset);
+    engine.render({
+      t,
+      place,
+      crop: { x: 0, y: 0, w: W, h: H },
+      span: { w: W, h: H },
+      pixelRatio: 1.5
+    });
+
+    const px = new Uint8Array(W * H * 4);
+    gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+
+    const lst = localSiderealTime(toJulianDay(t), place.lon);
+    const perY = verticalDegrees(preset.fieldOfView, preset.horizon, { w: W, h: H });
+    const wrap = (d) => ((((d + 180) % 360) + 360) % 360) - 180;
+
+    const probeStar = (name) => {
+      const s = BRIGHT_STARS.find((entry) => entry.name === name);
+      const h = equatorialToHorizontal(
+        { rightAscension: s.ra, declination: s.dec },
+        lst,
+        place.lat
+      );
+      const col = (wrap(h.azimuth - bearing) / preset.fieldOfView + 0.5) * W;
+      const row = (preset.horizon - h.altitude / perY) * H;
+      const cx = Math.round(col);
+      const cy = Math.round(row);
+
+      let peak = 0;
+      let sumR = 0;
+      let sumB = 0;
+      for (let dy = -4; dy <= 4; dy += 1) {
+        for (let dx = -4; dx <= 4; dx += 1) {
+          const sx = Math.max(0, Math.min(W - 1, cx + dx));
+          const sy = Math.max(0, Math.min(H - 1, cy + dy));
+          const i = ((H - 1 - sy) * W + sx) * 4;
+          const lum = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+          peak = Math.max(peak, lum);
+          if (lum > 18) {
+            sumR += px[i];
+            sumB += px[i + 2];
+          }
+        }
+      }
+      return { altitude: h.altitude, col, row, peak, warmth: sumR / Math.max(sumB, 1) };
+    };
+
+    return {
+      sirius: probeStar("Sirius"),
+      betelgeuse: probeStar("Betelgeuse"),
+      rigel: probeStar("Rigel"),
+      alnilam: probeStar("Alnilam")
+    };
+  });
+
+  expect(result.sirius.altitude).toBeGreaterThan(20);
+  expect(result.betelgeuse.altitude).toBeGreaterThan(45);
+  expect(result.rigel.altitude).toBeGreaterThan(30);
+  expect(result.alnilam.altitude).toBeGreaterThan(35);
+
+  expect(result.sirius.peak, "Sirius should shine brightly at its J2000 coords").toBeGreaterThan(
+    180
+  );
+  expect(result.betelgeuse.peak, "Betelgeuse should appear at Orion's shoulder").toBeGreaterThan(
+    150
+  );
+  expect(result.rigel.peak, "Rigel should appear at Orion's foot").toBeGreaterThan(160);
+  expect(result.alnilam.peak, "Alnilam should mark Orion's Belt").toBeGreaterThan(120);
+
+  // Spectral colours from B-V index: red-giant Betelgeuse is warmer than blue-supergiant Rigel.
+  expect(
+    result.betelgeuse.warmth,
+    "Betelgeuse must be warmer (redder) than blue-white Rigel"
+  ).toBeGreaterThan(result.rigel.warmth * 1.15);
+});
+
 test("a first run is welcomed, once, and the guide is always in About", async ({ page }) => {
   // No settings file: the welcome card is up, with its three steps.
   await expect(page.locator("#welcome")).toBeVisible();

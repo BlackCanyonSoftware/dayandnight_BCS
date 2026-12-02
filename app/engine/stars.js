@@ -2,29 +2,17 @@
 /**
  * The stars.
  *
- * ## What is real here and what is not
+ * ## What is real
  *
- * The **geometry is real**. Each star has a right ascension and a declination
- * on the actual celestial sphere, and the shader turns those into an altitude
- * and an azimuth using the observer's latitude and the local sidereal time -
- * the same arithmetic in `astro/` that puts the sun where it belongs. So the
- * field rises in the east, sets in the west, turns about the celestial pole at
- * the sidereal rate of just over 15 degrees an hour, and tilts by the
- * observer's latitude. At the equator the stars rise vertically; in Norway
- * they skim the horizon at a shallow angle; at the pole they wheel around a
- * point overhead and never set. None of that is faked, and US-005 is about
- * exactly that behaviour.
+ * Both the geometry and the bright constellations are real. Indices zero
+ * through `BRIGHT_STARS.length - 1` hold real J2000 stars (`astro/catalog.js`)
+ * with true right ascension, declination, visual magnitude, and B-V colour
+ * index; the remainder fill in the fainter unaided-eye background up to
+ * magnitude 6.5 using a deterministic area-uniform distribution.
  *
- * The **catalogue is not real**. The positions are generated from a seeded
- * hash, with a realistic distribution of brightness and colour but no actual
- * stars in it: there is no Orion, no Plough, no Southern Cross. Shipping a
- * real catalogue is a data problem rather than a rendering one - the four
- * floats below are already right ascension, declination and brightness, and
- * the shader already places them for real - so what it waits on is a licence
- * rather than an algorithm. `docs/ROADMAP.md` says so under Beyond, with the
- * reason the constellation *lines* are a different and harder question.
- * Until then this file does not pretend otherwise, and neither does the
- * documentation.
+ * The vertex shader turns every star into altitude and azimuth from the
+ * observer's latitude and local sidereal time, so Orion, the Big Dipper,
+ * Cassiopeia, and the Southern Cross rise, wheel, and set at the real rate.
  *
  * ## Brightness
  *
@@ -43,11 +31,16 @@
  * @module engine/stars
  */
 
+import { BRIGHT_STARS } from "./astro/catalog.js";
+
 /** How many stars. About what a very dark sky shows to the unaided eye. */
 export const STAR_COUNT = 4000;
 
-/** The faintest magnitude generated. */
+/** The faintest magnitude generated for background filler stars. */
 const FAINTEST_MAGNITUDE = 6.5;
+
+/** Brightest magnitude allowed for procedural filler stars (real bright stars come from catalog.js). */
+const FILLER_BRIGHTEST_MAGNITUDE = 2.9;
 
 /**
  * The radiance of a magnitude-zero star, in the same units as the sky.
@@ -84,8 +77,25 @@ export const MAGNITUDE_ZERO_RADIANCE = 7.2e-4;
 export function buildStarCatalogue(seed = 0x5eed1e) {
   const random = mulberry32(seed);
   const data = new Float32Array(STAR_COUNT * 4);
+  const realCount = Math.min(BRIGHT_STARS.length, STAR_COUNT);
 
-  for (let i = 0; i < STAR_COUNT; i += 1) {
+  for (let i = 0; i < realCount; i += 1) {
+    const entry = BRIGHT_STARS[i];
+    const radiance = MAGNITUDE_ZERO_RADIANCE * Math.pow(10, -0.4 * entry.vmag);
+    // Map B-V (-0.3..1.85) into starColour()'s blue-white -> white -> amber ramp,
+    // keeping a small deterministic scintillation offset so close stars never lock in step.
+    const baseHue = Math.min(0.985, Math.max(0.015, (entry.bv + 0.3) / 2.15));
+    const phaseNudge = (((i * 37) % 13) - 6) * 0.0025;
+    const hash = Math.min(0.999, Math.max(0.0, baseHue + phaseNudge));
+
+    const i4 = i * 4;
+    data[i4] = entry.ra;
+    data[i4 + 1] = entry.dec;
+    data[i4 + 2] = radiance;
+    data[i4 + 3] = hash;
+  }
+
+  for (let i = realCount; i < STAR_COUNT; i += 1) {
     // Uniform over the sphere's *area*. Drawing declination uniformly in
     // degrees instead would crowd the poles, which is the classic way to make
     // a star field that looks subtly wrong without anyone being able to say
@@ -94,10 +104,11 @@ export function buildStarCatalogue(seed = 0x5eed1e) {
     const declination = (Math.asin(2 * random() - 1) * 180) / Math.PI;
 
     // Real skies hold far more faint stars than bright ones - roughly four
-    // times as many with each magnitude step. Inverting that distribution
-    // gives a handful of brilliant stars among thousands of faint ones, which
-    // is what makes a sky read as a sky rather than as scattered dots.
-    const magnitude = FAINTEST_MAGNITUDE + Math.log10(Math.max(random(), 1e-6)) / 0.6;
+    // times as many with each magnitude step - bounded fainter than the real
+    // navigation catalogue so synthetic dots never overwhelm real constellations.
+    const uMin = Math.pow(10, -0.6 * (FAINTEST_MAGNITUDE - FILLER_BRIGHTEST_MAGNITUDE));
+    const u = uMin + (1 - uMin) * random();
+    const magnitude = FAINTEST_MAGNITUDE + Math.log10(Math.max(u, 1e-6)) / 0.6;
     const radiance = MAGNITUDE_ZERO_RADIANCE * Math.pow(10, -0.4 * magnitude);
 
     const i4 = i * 4;
