@@ -5,35 +5,41 @@ session with no memory of this one. Newest session first.
 
 ## Current state
 
-**Milestones 0, 1, 2, 3, and 4 are done headless (GPU and desktop windows
-unmeasured/unrun on this revision), and parts of Milestone 5 are in: share
-codes, the accessibility audit NFR-6 has always asked for, the guide, and the
-welcome card.** The application computes the real sky from the clock and place:
-Rayleigh/Mie scattering, Meeus astronomy for sun and moon with lunar maria and
-moonlight scatter, sidereal stars with airmass extinction, curved-shell
-volumetric clouds with cirrus/cumulus morphology and directional
-self-shadowing, a 3D perspective city with waterfront river reflection, 2.5D
-polar mountains with snow/timberline/alpine lake reflection, an overlapping
-treeline over meadow terrain, custom PNG/WebP horizon silhouettes, and a grade
-over the top.
+**Milestones 0, 1, 2, 3, and 4 are done headless (real GPU renders inspected;
+desktop WorkerW checks require an active Explorer session), and parts of
+Milestone 5 are in: share codes, the accessibility audit NFR-6 has always asked
+for, the guide, and the welcome card.** The application computes the real sky
+from the clock and place: Rayleigh/Mie scattering with antisolar Earth's shadow
+and Belt of Venus at twilight, Meeus astronomy for sun and moon with lunar maria
+and moonlight scatter, a curated J2000 bright-star catalogue (111 constellation
+and navigation stars ahead of fainter sidereal background stars) with airmass
+extinction, curved-shell volumetric clouds with cirrus/cumulus morphology and
+directional self-shadowing/rim glow, a 3D perspective city with waterfront river
+reflection, 2.5D polar mountains with snow/timberline/alpine lake reflection, an
+overlapping treeline over meadow terrain, custom PNG/WebP horizon silhouettes
+with shoreline water reflections, and a grade over the top.
 
 - **Branch:** `main`
 - **Remote:** `origin` is `github.com/BlackCanyonSoftware/dayandnight_BCS`,
   public. The owner pushes; commits wait locally until they do.
 - **Tier:** MVP
 - **Checks:** `npm run lint`, `npm run format:check`, `npm run typecheck`
-  (`strict` + `checkJs`), `npm run test:unit` (**271/271**), and Playwright
-  headless browser tests (**79/79** via `--workers=1`) pass on the current
+  (`strict` + `checkJs`), `npm run test:unit` (**274/274**), and Playwright
+  headless browser tests (**81/81** via `--workers=1`) pass on the current
   HEAD. On desktop (`npm run test:desktop`, 13 tests, run 2026-11-29):
   **10/13 passed** including `#13` verifying full `Preset` + custom horizon PNG
   sync to wallpaper surfaces; `#5` (`workerw` check -> `fallback`) and `#8`/`#9`
   (lock/suspend resume -> still paused) failed because `node tools/probe-host.js`
-  in this session reports `WorkerW available: false` (`Progman not found; is Explorer running?`)
-  and `user notification state: busy` (re-pausing `PauseWatcher` on its 2 s
-  poll). `npm run build`, `node tools/measure-cost.js` (requires `user notification state: normal`
-  so the wallpaper does not auto-pause), and `node tools/verify-package.js` were
-  not run on this revision; last desktop/package CPU measurement was on
-  2026-11-04 (`0.44 %` of one core).
+  reports `WorkerW available: false` (`Progman not found; is Explorer running?`,
+  as `explorer.exe` is not running in this session) and `user notification state: busy`
+  (re-pausing `PauseWatcher` on its 2 s poll). On packaging (run 2026-12-01):
+  `npm run build` succeeded (`dist/dayandnight-0.1.0-win-x64.exe` + 9 legal docs
+  - unpacked `koffi.node`), and `node tools/verify-package.js` passed **12/13**
+    assertions (`Day and Night.exe`, custom `dayandnight://` scheme, WebGL frame,
+    EULA IPC read, 2-screen 3-window launch), failing only the `workerw` host
+    assertion for the same missing-Explorer session reason. `node tools/measure-cost.js`
+    remains unrun on this revision (`user notification state: busy`); last desktop
+    CPU measurement was on 2026-11-04 (`0.44 %` of one core).
 - **The 12 desktop tests and `node tools/verify-package.js` pass**, run on
   2026-11-04 - the first time since 2026-10-24, and so the first time against
   the clouds, the horizon, Electron 44.10.2 and the two typefaces. The
@@ -198,6 +204,31 @@ not the session, and not a different command. This was got wrong repeatedly on
 its browser tests are headless.
 
 ## Session log
+
+### 2026-12-01 - J2000 bright-star catalogue, Belt of Venus, PNG water reflection, and Windows installer build
+
+Extended astronomy and twilight/shoreline realism and built/verified the Windows
+installer package:
+
+- **J2000 bright-star catalogue (`app/engine/astro/catalog.js`, `app/engine/stars.js`):**
+  added 111 real naked-eye stars (Orion, Ursa Major, Polaris, Cassiopeia, Taurus,
+  Summer Triangle, Scorpius, Sagittarius, Leo, Virgo, Boötes, Canopus, Alpha
+  Centauri, Crux, Achernar) with true RA/Dec, magnitudes, and B-V colour indices
+  ahead of magnitude-capped (`>= 2.9`) procedural background filler stars;
+  updated `app/ui/guide.js`, added `tests/unit/stars.test.mjs`, and added
+  browser test verifying Orion & Sirius pixel positions and `Betelgeuse` vs
+  `Rigel` spectral warmth.
+- **Atmospheric & custom PNG shoreline realism (`app/engine/shaders.js`):** added
+  antisolar Earth's shadow and rose **Belt of Venus** tint below `0°` solar
+  altitude in `SKY_FRAG`, low-sun cloud fringe rim boost in `CLOUD_FRAG`, and
+  rippled waterfront reflections + sun/moon glint below `-0.14°` for
+  `uStyle == 4` custom PNG/WebP horizons. Visually inspected on
+  `AMD Radeon RX 5700 XT`.
+- **Packaging (`npm run build`, `node tools/verify-package.js`):** built NSIS
+  installer `dist/dayandnight-0.1.0-win-x64.exe` with all 9 legal docs and
+  unpacked `koffi.node` (0 errors); `verify-package.js` passed 12/13 checks,
+  with only `workerw` falling back because `explorer.exe` is not running in this
+  session (`Get-Process explorer` empty; `Progman not found` / `busy`).
 
 ### 2026-11-29 - realistic terrain/water reflections, clouds, lunar detail, and custom horizon PNGs
 

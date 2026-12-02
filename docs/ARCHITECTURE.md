@@ -598,7 +598,16 @@ of the way through itself. Measured at the time: one step of 8.2 levels where
 its neighbours moved 0.45. The conversion now happens before the wrap, so the
 shader is handed an offset already counted in lattice cells.
 
-## Planets
+## Planets and bright stars
+
+`engine/astro/catalog.js` embeds a curated J2000 reference catalogue of 111
+bright naked-eye stars (Orion, Ursa Major, Ursa Minor with Polaris, Cassiopeia,
+Taurus/Pleiades, the Summer Triangle, Scorpius, Sagittarius, Leo, Virgo,
+Boötes, and southern navigation stars such as Canopus, Alpha Centauri, Acrux,
+and Achernar) with true RA/Dec, V-magnitude, and B-V colour index baked into
+the leading entries of `buildStarCatalogue()` before procedural background filler
+stars (`>= 2.9 mag`). Verified at the pixel for Orion and Sirius on winter
+nights alongside red/blue B-V temperature ordering (`Betelgeuse` vs `Rigel`).
 
 `engine/astro/planets.js` and the star pass. Mercury, Venus, Mars, Jupiter and
 Saturn from the JPL approximate Keplerian elements (Table 1, 1800 to 2050, good
@@ -825,9 +834,16 @@ what fixed it was several things at once, all in `SKYLINE_FRAG`:
   (excluded from compact share codes). Both preview and wallpaper hosts upload
   the RGBA bitmap via `engine.setHorizonPixels` into `uCustomHorizon`; the
   shader preserves sky pixels via alpha, lights silhouettes in linear light from
-  sun/sky/moonlight and distance haze, and illuminates warm RGB accent pixels
-  after dusk via `uLights`. All `Preset` fields are validated in `desktop/main.js`
-  through shared `normalisePreset` before pushing config to wallpaper surfaces.
+  sun/sky/moonlight and distance haze, illuminates warm RGB accent pixels
+  after dusk via `uLights`, and mirrors the silhouette plus warm highlights in
+  a rippled waterfront shoreline reflection below `-0.14°`. All `Preset` fields
+  are validated in `desktop/main.js` through shared `normalisePreset` before
+  pushing config to wallpaper surfaces.
+- **Antisolar twilight & cloud fringe glow.** Below `0°` solar altitude during
+  twilight, `SKY_FRAG` modulates the antisolar arch into Earth's cool cobalt
+  shadow topped by a soft rose-pink Belt of Venus backscatter band. `CLOUD_FRAG`
+  adds a low-sun fringe silver-lining boost along translucent broken cloud
+  edges.
 
 Cost: the shader is about five times the work per pixel of the old one, over
 the bottom quarter of the frame only (the rest returns on the first test), once

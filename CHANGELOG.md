@@ -45,14 +45,19 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   lake reflection; and a multi-layer spruce and broadleaf treeline over meadow
   terrain with backlit rim glow. You can also choose **Custom PNG** in the
   **Horizon** panel to upload your own transparent-sky silhouette PNG or WebP,
-  which dims into night, picks up haze and moonlight, and lights up any warm
-  window accents after dark.
-- **Richer sky, clouds, Moon, and stars.** Cloud layers now follow a curved
-  atmosphere toward the horizon, separate high wispy cirrus from lower cumulus
-  clouds, cast directional self-shadows away from the sun and moon, and scatter
-  moonlight on clear and cloudy nights. The Moon displays subtle lunar maria and
-  dark-side earthshine, and stars fade and redden realistically near the horizon
-  through airmass extinction.
+  which dims into night, picks up haze and moonlight, glows at warm window
+  accents after dark, and mirrors across rippled shoreline water below.
+- **Richer sky, clouds, Moon, and stars (US-004, US-005, US-030).** Cloud
+  layers follow a curved atmosphere toward the horizon, separate high wispy
+  cirrus from lower cumulus clouds, catch low-sun silver-lined edge glow and
+  cast directional self-shadows away from the sun and moon, and scatter
+  moonlight on clear and cloudy nights. Dusk twilight opposite the sun shows
+  Earth's rising blue-grey shadow crowned by the warm rose **Belt of Venus**.
+  The Moon displays subtle lunar maria and dark-side earthshine, bright stars
+  and real constellations (Orion, the Big Dipper, Cassiopeia, the Southern
+  Cross, Sirius, Vega, Arcturus, and more) appear at their real J2000
+  coordinates with true star colours, and stars fade and redden realistically
+  near the horizon through airmass extinction.
 - **Clouds.** Three layers of them, drifting at their own speeds and lit by
   the real sun - so they turn gold from underneath at sunrise, flatten out at
   midday, and go blue-grey as the light leaves. They thin towards the horizon
