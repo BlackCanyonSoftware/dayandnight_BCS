@@ -22,18 +22,18 @@ over the top.
   public. The owner pushes; commits wait locally until they do.
 - **Tier:** MVP
 - **Checks:** `npm run lint`, `npm run format:check`, `npm run typecheck`
-  (`strict` + `checkJs`), and `npm run test:unit` (**271/271 unit tests**) pass on
-  the current HEAD. On Playwright (`npx playwright test --workers=2`): 78/79
-  passed prior to the `ui/thumbnails.js` deferral fix (`#76` timed out at 30 s
-  under SwiftShader boot contention), `5/5` targeted heavy tests including `#76`
-  passed after the fix, and the final full 79-test re-run reached `36/79`
-  passing before being stopped early at the owner's request (re-run
-  `npx playwright test --config playwright.config.mjs --workers=2` to observe all
-  79 complete). `npm run build`, `npm run test:desktop`,
-  `node tools/measure-cost.js`, and `node tools/verify-package.js` were **not
-  run** on this revision (the latter three open windows on the owner's desktop
-  and require permission). Last desktop/package measurement was on 2026-11-04
-  (`0.44 %` of one core).
+  (`strict` + `checkJs`), `npm run test:unit` (**271/271**), and Playwright
+  headless browser tests (**79/79** via `--workers=1`) pass on the current
+  HEAD. On desktop (`npm run test:desktop`, 13 tests, run 2026-11-29):
+  **10/13 passed** including `#13` verifying full `Preset` + custom horizon PNG
+  sync to wallpaper surfaces; `#5` (`workerw` check -> `fallback`) and `#8`/`#9`
+  (lock/suspend resume -> still paused) failed because `node tools/probe-host.js`
+  in this session reports `WorkerW available: false` (`Progman not found; is Explorer running?`)
+  and `user notification state: busy` (re-pausing `PauseWatcher` on its 2 s
+  poll). `npm run build`, `node tools/measure-cost.js` (requires `user notification state: normal`
+  so the wallpaper does not auto-pause), and `node tools/verify-package.js` were
+  not run on this revision; last desktop/package CPU measurement was on
+  2026-11-04 (`0.44 %` of one core).
 - **The 12 desktop tests and `node tools/verify-package.js` pass**, run on
   2026-11-04 - the first time since 2026-10-24, and so the first time against
   the clouds, the horizon, Electron 44.10.2 and the two typefaces. The
@@ -227,14 +227,22 @@ realism while fixing desktop wallpaper preset forwarding:
   (previously only `exposure` reached wallpaper windows). Also deferred look
   thumbnail compilation until after the first preview frame renders.
 
-**Not run / interrupted:** `npm run desktop`, `npm run test:desktop`,
-`node tools/measure-cost.js`, and `node tools/verify-package.js` (all open
-windows on the user's machine), plus real GPU performance/visual tuning on a
-non-SwiftShader GPU. The final full 79-test Playwright run after
-`ui/thumbnails.js` and doc edits reached `36/79` passing before cancellation at
-the owner's request; focused verification after `ui/thumbnails.js` passed `5/5`
-(including `#76` `while the forecast is in use`) and the earlier Slice 4
-focused run passed `4/4`.
+- **Hardware GPU audit & D3D11 safety (`shaders.js`):** visually inspected
+  live Electron captures (`ANGLE AMD Radeon RX 5700 XT Direct3D11`) across city,
+  2.5D mountains, treeline, and moonlit clouds; added branchless positive
+  floors (`max(..., 1e-6)` / `1e-24`) and algebraic integer-power expansions
+  so D3D11/ANGLE HLSL never evaluates `pow(0.0, y)` into `NaN`, and scaled down
+  nocturnal `moonLit` coefficients on horizons (`0.75` -> `0.20` on mountains,
+  proportional updates on trees, meadow, and custom PNGs) so snowy ridges no
+  longer outshine moonlit clouds at night.
+- **Desktop test run (`tests/desktop/wallpaper.spec.mjs`):** added `#13`
+  confirming full `Preset` + custom horizon PNG forwarding reaches wallpaper
+  windows (`10/13` passing; `#5`, `#8`, `#9` blocked by session `Progman` absent
+  - `QUNS_BUSY` host state in `probe-host.js`).
+
+**Not run:** `npm run build`, `node tools/measure-cost.js` (skipped while
+`user notification state: busy` pauses `PauseWatcher`), and
+`node tools/verify-package.js`.
 
 ### 2026-11-17 (and again) - the city, properly
 
