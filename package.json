@@ -30,6 +30,9 @@
   "dependencies": {
     "koffi": "^3.3.3"
   },
+  "overrides": {
+    "tar": "^8.0.2"
+  },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.64.1",
